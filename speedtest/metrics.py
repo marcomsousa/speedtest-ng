@@ -24,6 +24,11 @@ class TransferProgress:
         if count > 0:
             self.bytes_transferred += count
 
+    def rollback(self, count: int) -> None:
+        """Subtract tentatively recorded bytes from a rejected transfer."""
+        if count > 0:
+            self.bytes_transferred = max(0, self.bytes_transferred - count)
+
     def snapshot(self, monotonic_time: float) -> None:
         """Record a ``(monotonic_time, cumulative_bytes)`` sample."""
         self.samples.append((monotonic_time, self.bytes_transferred))

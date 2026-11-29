@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
 import posixpath
@@ -45,9 +46,24 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger("speedtest.transport.http")
 
 CHUNK_SIZE = 262_144  # 256 KiB
-_UPLOAD_CHUNK = memoryview(b"0" * CHUNK_SIZE)
+_UPLOAD_BYTES = b"0" * CHUNK_SIZE
+_MAX_METADATA_BYTES = 10 * 1024 * 1024  # 10 MiB cap for config/server lists
+_MAX_MINI_BYTES = 2 * 1024 * 1024  # 2 MiB cap for Speedtest Mini probes
+_MAX_SHARE_BYTES = 1 * 1024 * 1024  # 1 MiB cap for share API response
 _UPLOAD_SIZES = (32_768, 65_536, 131_072, 262_144, 524_288, 1_048_576, 7_340_032)
 _DOWNLOAD_SIZES = (350, 500, 750, 1000, 1500, 2000, 2500, 3000, 3500, 4000)
+
+
+async def _read_limited(resp: aiohttp.ClientResponse, max_bytes: int) -> bytes:
+    """Read an HTTP body up to ``max_bytes``, raising ValueError on overflow."""
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in resp.content.iter_chunked(65_536):
+        total += len(chunk)
+        if total > max_bytes:
+            raise ValueError(f"Response body exceeded limit of {max_bytes} bytes")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def create_session(
@@ -96,16 +112,29 @@ def _server_base_url(url: str) -> str:
 
 
 def resolve_server_url(server: Mapping[str, Any], *, secure: bool) -> str:
-    """Normalize a server URL and upgrade HTTP -> HTTPS when supported."""
+    """Normalize a server URL and upgrade HTTP -> HTTPS when supported.
+
+    Servers returned by XML fallback do not include an ``https_functional``
+    attribute; upgrade those when ``secure=True`` and only stay on plain HTTP
+    when ``https_functional`` is explicitly falsy (e.g. ``0`` or ``False``).
+    """
     raw_url = str(server.get("url", "")).strip()
     if raw_url.startswith("://"):
         return f"{_scheme(secure)}{raw_url}"
-    if secure and raw_url.startswith("http://") and server.get("https_functional"):
+    https_functional = server.get("https_functional")
+    can_upgrade = https_functional is None or bool(https_functional)
+    if secure and raw_url.startswith("http://") and can_upgrade:
         return f"https://{raw_url.removeprefix('http://')}"
     return raw_url
 
 
 def _parse_server_id_list(values: Sequence[int | str | None] | None) -> set[int]:
+    """Validate and parse server IDs into a set of ints.
+
+    ``None`` is permitted in the static type signature for Home Assistant Core
+    ``mypy`` compatibility (e.g. ``servers=[options.get(CONF_SERVER_ID)]``),
+    and raises ``InvalidServerIDType`` if passed at runtime.
+    """
     if not values:
         return set()
     parsed: set[int] = set()
@@ -174,14 +203,16 @@ async def fetch_config(
                 raise ConfigRetrievalError(
                     f"HTTP {resp.status} retrieving speedtest configuration"
                 )
-            payload = await resp.read()
+            payload = await _read_limited(resp, _MAX_METADATA_BYTES)
     except ConfigRetrievalError:
         raise
-    except (aiohttp.ClientError, TimeoutError, OSError) as err:
+    except (aiohttp.ClientError, TimeoutError, OSError, ValueError) as err:
         raise ConfigRetrievalError(err) from err
 
     try:
-        root = ET.fromstring(payload)
+        # Python 3.11+ ships expat with external entity resolution disabled
+        # and billion-laughs limits enabled, and payload size is bounded above.
+        root = ET.fromstring(payload)  # noqa: S314
     except ET.ParseError as err:
         raise SpeedtestConfigError(
             f"Malformed speedtest.net configuration: {err}"
@@ -274,8 +305,9 @@ async def _fetch_json_servers(
             raise ServersRetrievalError(
                 f"HTTP {resp.status} retrieving JSON server list"
             )
-        data = await resp.json(content_type=None)
+        payload = await _read_limited(resp, _MAX_METADATA_BYTES)
 
+    data = json.loads(payload)
     if not isinstance(data, list):
         raise SpeedtestServersError("Speedtest.net JSON server list must be a list")
 
@@ -304,10 +336,11 @@ async def _fetch_xml_servers(
             raise ServersRetrievalError(
                 f"HTTP {resp.status} retrieving XML server list from {url}"
             )
-        payload = await resp.read()
+        payload = await _read_limited(resp, _MAX_METADATA_BYTES)
 
     try:
-        root = ET.fromstring(payload)
+        # Payload size is bounded above and Python 3.11+ expat blocks XXE/bombs.
+        root = ET.fromstring(payload)  # noqa: S314
     except ET.ParseError as err:
         raise SpeedtestServersError(
             f"Malformed speedtest.net server list: {err}"
@@ -399,6 +432,7 @@ async def fetch_servers(
                 aiohttp.ClientError,
                 TimeoutError,
                 OSError,
+                ValueError,
                 ServersRetrievalError,
                 SpeedtestServersError,
             ) as err:
@@ -481,7 +515,7 @@ async def _upload_body_generator(
     deadline: float,
     on_bytes: Callable[[int], None],
     is_cancelled: Callable[[], bool],
-) -> AsyncIterator[bytes | memoryview]:
+) -> AsyncIterator[bytes]:
     prefix = b"content1="
     if size <= len(prefix):
         chunk = prefix[:size]
@@ -497,10 +531,53 @@ async def _upload_body_generator(
         if is_cancelled() or time.monotonic() >= deadline:
             raise SpeedtestUploadTimeout()
         n = min(CHUNK_SIZE, remaining)
-        yield bytes(_UPLOAD_CHUNK[:n])
+        yield _UPLOAD_BYTES if n == CHUNK_SIZE else _UPLOAD_BYTES[:n]
         remaining -= n
         on_bytes(n)
-        await asyncio.sleep(0)
+
+
+async def _http_loaded_ping_loop(
+    session: aiohttp.ClientSession,
+    base_url: str,
+    *,
+    request_timeout: float,
+    deadline: float,
+    is_cancelled: Callable[[], bool],
+) -> float | None:
+    """Measure HTTP latency under load during an active transfer."""
+    rtts_ms: list[float] = []
+    probe_limit = min(request_timeout, 2.0)
+    stamp = int(time.time() * 1000)
+    idx = 0
+    try:
+        while not is_cancelled() and time.monotonic() < deadline:
+            latency_url = f"{base_url}/latency.txt?x={stamp}.{idx}"
+            idx += 1
+            start = time.perf_counter()
+            try:
+                async with (
+                    asyncio.timeout(probe_limit),
+                    session.get(
+                        latency_url, headers={"Cache-Control": "no-cache"}
+                    ) as resp,
+                ):
+                    body = await _read_limited(resp, 65_536)
+            except (aiohttp.ClientError, TimeoutError, OSError, ValueError):
+                break
+            elapsed_ms = (time.perf_counter() - start) * 1000.0
+            if resp.status == 200 and body[:9] == b"test=test":
+                rtts_ms.append(elapsed_ms)
+            else:
+                break
+            sleep_for = min(0.25, max(0.0, deadline - time.monotonic()))
+            if sleep_for > 0.0:
+                await asyncio.sleep(sleep_for)
+    except asyncio.CancelledError:
+        pass
+
+    if not rtts_ms:
+        return None
+    return round(sum(rtts_ms) / len(rtts_ms), 3)
 
 
 async def run_http_transfer(
@@ -515,43 +592,52 @@ async def run_http_transfer(
     threads: int | None = None,
     is_cancelled: Callable[[], bool] = lambda: False,
     callback: Callable[..., Any] | None = None,
+    measure_loaded_ping: bool = True,
 ) -> TransferResult:
     """Execute a concurrent keep-alive HTTP download or upload transfer."""
     target_url = resolve_server_url(server, secure=secure)
     base_url = _server_base_url(target_url)
 
     if direction == "download":
-        dl_sizes = list(config.get("sizes", {}).get("download", _DOWNLOAD_SIZES))
-        dl_count = int(config.get("counts", {}).get("download", 4))
-        stamp = int(time.time() * 1000)
-        urls: list[str] = []
-        bump = 0
-        for sz in reversed(dl_sizes):
-            for _ in range(dl_count):
-                urls.append(f"{base_url}/random{sz}x{sz}.jpg?x={stamp}.{bump}")
-                bump += 1
-        max_workers = threads or int(config.get("threads", {}).get("download", 8))
+        raw_dl = list(config.get("sizes", {}).get("download", _DOWNLOAD_SIZES))
+        sizes = list(reversed(raw_dl)) if raw_dl else list(reversed(_DOWNLOAD_SIZES))
     else:
-        ul_sizes = list(config.get("sizes", {}).get("upload", _UPLOAD_SIZES))
-        ul_count = int(config.get("counts", {}).get("upload", 2))
-        ul_max = int(config.get("upload_max", ul_count * len(ul_sizes)))
-        upload_sizes = [sz for sz in ul_sizes for _ in range(ul_count)][:ul_max]
-        max_workers = threads or int(config.get("threads", {}).get("upload", 8))
+        raw_ul = list(config.get("sizes", {}).get("upload", _UPLOAD_SIZES))
+        sizes = list(reversed(raw_ul)) if raw_ul else list(reversed(_UPLOAD_SIZES))
+
+    default_threads = int(config.get("threads", {}).get(direction, 8))
+    max_workers = max(1, threads if threads is not None else default_threads)
 
     progress = TransferProgress()
     errors: list[Exception] = []
     start = time.monotonic()
     deadline = start + max(0.05, duration)
     progress.snapshot(start)
-    sem = asyncio.Semaphore(max(1, max_workers))
+    stamp = int(time.time() * 1000)
+    request_seq = 0
+    completed_workers = 0
 
-    async def download_one(idx: int, url: str, total_jobs: int) -> None:
+    def next_seq() -> int:
+        nonlocal request_seq
+        seq = request_seq
+        request_seq += 1
+        return seq
+
+    def on_worker_end() -> None:
+        nonlocal completed_workers
+        done_idx = completed_workers
+        completed_workers += 1
         if callback is not None:
-            callback(idx, total_jobs, start=True)
+            callback(done_idx, max_workers, end=True)
+
+    async def download_worker(worker_id: int) -> None:
+        if callback is not None:
+            callback(worker_id, max_workers, start=True)
         try:
-            async with sem:
-                if is_cancelled() or time.monotonic() >= deadline:
-                    return
+            while not is_cancelled() and time.monotonic() < deadline:
+                seq = next_seq()
+                sz = sizes[seq % len(sizes)]
+                url = f"{base_url}/random{sz}x{sz}.jpg?x={stamp}.{seq}"
                 rem = max(0.1, deadline - time.monotonic())
                 async with (
                     asyncio.timeout(min(request_timeout, rem)),
@@ -561,7 +647,7 @@ async def run_http_transfer(
                         errors.append(
                             SpeedtestTransferError(f"HTTP {resp.status} on {url}")
                         )
-                        return
+                        break
                     async for chunk in resp.content.iter_chunked(CHUNK_SIZE):
                         progress.record(len(chunk))
                         if is_cancelled() or time.monotonic() >= deadline:
@@ -571,25 +657,31 @@ async def run_http_transfer(
         except (aiohttp.ClientError, TimeoutError, OSError) as err:
             errors.append(err)
         finally:
-            if callback is not None:
-                callback(idx, total_jobs, end=True)
+            on_worker_end()
 
-    async def upload_one(idx: int, size: int, total_jobs: int) -> None:
+    async def upload_worker(worker_id: int) -> None:
         if callback is not None:
-            callback(idx, total_jobs, start=True)
-        stamp = int(time.time() * 1000)
-        url = f"{target_url}{'&' if '?' in target_url else '?'}x={stamp}.{idx}"
+            callback(worker_id, max_workers, start=True)
+        sep = "&" if "?" in target_url else "?"
         try:
-            async with sem:
-                if is_cancelled() or time.monotonic() >= deadline:
-                    return
+            while not is_cancelled() and time.monotonic() < deadline:
+                seq = next_seq()
+                size = sizes[seq % len(sizes)]
+                url = f"{target_url}{sep}x={stamp}.{seq}"
                 rem = max(0.1, deadline - time.monotonic())
+                req_sent = 0
+
+                def record_req(count: int) -> None:
+                    nonlocal req_sent
+                    req_sent += count
+                    progress.record(count)
+
                 async with (
                     asyncio.timeout(min(request_timeout, rem)),
                     session.post(
                         url,
                         data=_upload_body_generator(
-                            size, deadline, progress.record, is_cancelled
+                            size, deadline, record_req, is_cancelled
                         ),
                         headers={
                             "Content-Length": str(size),
@@ -598,6 +690,12 @@ async def run_http_transfer(
                     ) as resp,
                 ):
                     await resp.read()
+                    if resp.status != 200:
+                        progress.rollback(req_sent)
+                        errors.append(
+                            SpeedtestTransferError(f"HTTP {resp.status} on {url}")
+                        )
+                        break
         except asyncio.CancelledError:
             raise
         except SpeedtestUploadTimeout:
@@ -605,19 +703,10 @@ async def run_http_transfer(
         except (aiohttp.ClientError, TimeoutError, OSError) as err:
             errors.append(err)
         finally:
-            if callback is not None:
-                callback(idx, total_jobs, end=True)
+            on_worker_end()
 
-    if direction == "download":
-        tasks = [
-            asyncio.create_task(download_one(i, u, len(urls)))
-            for i, u in enumerate(urls)
-        ]
-    else:
-        tasks = [
-            asyncio.create_task(upload_one(i, sz, len(upload_sizes)))
-            for i, sz in enumerate(upload_sizes)
-        ]
+    worker_fn = download_worker if direction == "download" else upload_worker
+    tasks = [asyncio.create_task(worker_fn(i)) for i in range(max_workers)]
 
     async def sampler_loop() -> None:
         interval = min(0.25, max(0.05, duration / 10.0))
@@ -626,29 +715,52 @@ async def run_http_transfer(
             progress.snapshot(time.monotonic())
 
     sampler_task = asyncio.create_task(sampler_loop())
+    loaded_ping_task: asyncio.Task[float | None] | None = None
+    if measure_loaded_ping:
+        loaded_ping_task = asyncio.create_task(
+            _http_loaded_ping_loop(
+                session,
+                base_url,
+                request_timeout=request_timeout,
+                deadline=deadline,
+                is_cancelled=is_cancelled,
+            )
+        )
+
+    loaded_ping_ms: float | None = None
     try:
         await asyncio.gather(*tasks)
     finally:
         sampler_task.cancel()
+        if loaded_ping_task is not None and not loaded_ping_task.done():
+            loaded_ping_task.cancel()
         pending = [t for t in tasks if not t.done()]
         for task in pending:
             task.cancel()
         await asyncio.gather(sampler_task, *pending, return_exceptions=True)
+        if loaded_ping_task is not None:
+            results = await asyncio.gather(loaded_ping_task, return_exceptions=True)
+            if isinstance(results[0], float):
+                loaded_ping_ms = results[0]
 
     stop = time.monotonic()
     progress.snapshot(stop)
     elapsed = max(stop - start, 1e-6)
 
-    if progress.bytes_transferred == 0 and errors and not is_cancelled():
+    if progress.bytes_transferred == 0 and not is_cancelled():
+        if errors:
+            raise SpeedtestTransferError(
+                f"All HTTP {direction} workers failed: {errors[0]}"
+            ) from errors[0]
         raise SpeedtestTransferError(
-            f"All HTTP {direction} workers failed: {errors[0]}"
-        ) from errors[0]
+            f"HTTP {direction} transfer completed with 0 bytes transferred"
+        )
 
     bps = estimate_bandwidth_bps(progress.samples, progress.bytes_transferred, elapsed)
     return TransferResult(
         bps=bps,
         total_bytes=progress.bytes_transferred,
-        loaded_ping_ms=None,
+        loaded_ping_ms=loaded_ping_ms,
         protocol="http",
     )
 
@@ -660,10 +772,20 @@ async def resolve_mini_server(
     request_timeout: float = 10.0,
 ) -> list[dict[str, Any]]:
     """Probe and normalize a self-hosted Speedtest Mini server."""
-    urlparts = urlsplit(server_url)
+    raw = server_url.strip()
+    if not raw:
+        raise InvalidSpeedtestMiniServer(f"Invalid Speedtest Mini Server: {server_url}")
+    if "://" not in raw:
+        raw = f"http://{raw}"
+    urlparts = urlsplit(raw)
+    if not urlparts.netloc:
+        raise InvalidSpeedtestMiniServer(f"Invalid Speedtest Mini Server: {server_url}")
+
     _, ext = posixpath.splitext(urlparts.path)
-    base_url = posixpath.dirname(server_url) if ext else server_url
-    base_url = base_url.rstrip("/")
+    parent_path = posixpath.dirname(urlparts.path) if ext else urlparts.path
+    base_url = urlunsplit(
+        (urlparts.scheme, urlparts.netloc, parent_path.rstrip("/"), "", "")
+    ).rstrip("/")
 
     try:
         async with (
@@ -672,10 +794,12 @@ async def resolve_mini_server(
         ):
             if resp.status != 200:
                 raise SpeedtestMiniConnectFailure(f"Failed to connect to {server_url}")
-            text = await resp.text(errors="replace")
+            text = (await _read_limited(resp, _MAX_MINI_BYTES)).decode(
+                resp.charset or "utf-8", errors="replace"
+            )
     except SpeedtestMiniConnectFailure:
         raise
-    except (aiohttp.ClientError, TimeoutError, OSError) as err:
+    except (aiohttp.ClientError, TimeoutError, OSError, ValueError) as err:
         raise SpeedtestMiniConnectFailure(f"Failed to connect to {server_url}") from err
 
     extensions = re.findall(r'upload_?[Ee]xtension:\s*"([^"]+)"', text)
@@ -687,7 +811,11 @@ async def resolve_mini_server(
                     asyncio.timeout(request_timeout),
                     session.get(probe_url) as resp,
                 ):
-                    body = (await resp.text(errors="replace")).strip()
+                    body = (
+                        (await _read_limited(resp, _MAX_MINI_BYTES))
+                        .decode(resp.charset or "utf-8", errors="replace")
+                        .strip()
+                    )
                 if (
                     resp.status == 200
                     and len(body.splitlines()) == 1
@@ -695,10 +823,10 @@ async def resolve_mini_server(
                 ):
                     extensions = [candidate]
                     break
-            except (aiohttp.ClientError, TimeoutError, OSError):
+            except (aiohttp.ClientError, TimeoutError, OSError, ValueError):
                 continue
 
-    if not urlparts.netloc or not extensions:
+    if not extensions:
         raise InvalidSpeedtestMiniServer(f"Invalid Speedtest Mini Server: {server_url}")
 
     return [
@@ -769,8 +897,10 @@ async def share_results(
             ) as resp,
         ):
             status = resp.status
-            body = await resp.text(errors="replace")
-    except (aiohttp.ClientError, TimeoutError, OSError) as err:
+            body = (await _read_limited(resp, _MAX_SHARE_BYTES)).decode(
+                resp.charset or "utf-8", errors="replace"
+            )
+    except (aiohttp.ClientError, TimeoutError, OSError, ValueError) as err:
         raise ShareResultsConnectFailure(err) from err
 
     if status != 200:

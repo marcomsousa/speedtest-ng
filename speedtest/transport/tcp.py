@@ -7,7 +7,7 @@ import contextlib
 import logging
 import socket
 import time
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Self
 from urllib.parse import urlsplit
 
 from ..exceptions import SpeedtestTransferError
@@ -36,7 +36,10 @@ def parse_tcp_target(server: Mapping[str, Any]) -> tuple[str, int]:
     """Extract ``(host, port)`` for an OoklaServer raw TCP connection."""
     host_val = server.get("host")
     if isinstance(host_val, tuple) and len(host_val) == 2:
-        return str(host_val[0]), int(host_val[1])
+        host_str = str(host_val[0]).strip()
+        if host_str.startswith("[") and host_str.endswith("]"):
+            host_str = host_str[1:-1]
+        return host_str, int(host_val[1])
 
     if isinstance(host_val, str) and host_val.strip():
         parsed = urlsplit(f"//{host_val.strip()}")
@@ -71,7 +74,7 @@ class OoklaTCPConnection:
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
 
-    async def __aenter__(self) -> OoklaTCPConnection:
+    async def __aenter__(self) -> Self:
         await self.connect()
         return self
 
@@ -129,7 +132,7 @@ class OoklaTCPConnection:
         rtts_ms: list[float] = []
         failed = 0
 
-        for _ in range(count):
+        for idx in range(count):
             stamp = int(time.time() * 1000)
             start = time.perf_counter()
             try:
@@ -138,8 +141,16 @@ class OoklaTCPConnection:
                     await writer.drain()
                     line = await reader.readline()
             except (TimeoutError, OSError):
-                failed += 1
-                continue
+                # Timeout may leave a delayed PONG in flight (stream desync);
+                # OSError means the socket is dead. Close and fail remaining probes.
+                failed += count - idx
+                await self.close()
+                break
+
+            if not line:
+                failed += count - idx
+                await self.close()
+                break
 
             elapsed_ms = (time.perf_counter() - start) * 1000.0
             if line.startswith(b"PONG "):
@@ -202,6 +213,9 @@ class OoklaTCPConnection:
         if payload_remaining <= 0:
             raise ValueError("total_bytes must exceed UPLOAD header length")
 
+        if is_cancelled() or time.monotonic() >= deadline:
+            return 0
+
         writer.write(header)
         sent = len(header)
         on_bytes(len(header))
@@ -244,8 +258,9 @@ class OoklaTCPConnection:
             if not writer.is_closing():
                 writer.write(b"QUIT\n")
                 writer.close()
-        with contextlib.suppress(OSError, RuntimeError):
-            await writer.wait_closed()
+        with contextlib.suppress(TimeoutError, OSError, RuntimeError):
+            async with asyncio.timeout(min(self.timeout, 1.0)):
+                await writer.wait_closed()
 
 
 async def measure_tcp_latency(
@@ -325,11 +340,11 @@ async def _tcp_worker(
     progress: TransferProgress,
     is_cancelled: Callable[[], bool],
     errors: list[Exception],
-    callback: Callable[..., Any] | None,
-    total_planned: int,
+    on_start: Callable[[int], None] | None,
+    on_end: Callable[[int], None] | None,
 ) -> None:
-    if callback is not None:
-        callback(worker_id, total_planned, start=True)
+    if on_start is not None:
+        on_start(worker_id)
     try:
         async with OoklaTCPConnection(
             host,
@@ -353,7 +368,9 @@ async def _tcp_worker(
                         progress.record,
                         is_cancelled,
                     )
-                if transferred == 0:
+                # Break on partial/zero transfer (EOF, timeout, or deadline) so
+                # we never issue a new command onto a desynchronized stream.
+                if transferred < chunk_bytes:
                     break
     except asyncio.CancelledError:
         raise
@@ -361,8 +378,8 @@ async def _tcp_worker(
         errors.append(err)
         _LOGGER.debug("TCP %s worker %d error: %s", direction, worker_id, err)
     finally:
-        if callback is not None:
-            callback(worker_id, total_planned, end=True)
+        if on_end is not None:
+            on_end(worker_id)
 
 
 async def run_tcp_transfer(
@@ -390,10 +407,30 @@ async def run_tcp_transfer(
     errors: list[Exception] = []
     start = time.monotonic()
     deadline = start + max(0.05, duration)
+    scale_until = start + (duration * 0.4)
     progress.snapshot(start)
 
     worker_tasks: list[asyncio.Task[None]] = []
     next_worker_id = 0
+    completed_workers = 0
+    scaling_active = threads is None
+
+    def on_worker_start(wid: int) -> None:
+        if callback is not None:
+            callback(wid, max(initial_streams, len(worker_tasks)), start=True)
+
+    def on_worker_end(_wid: int) -> None:
+        nonlocal completed_workers
+        done_idx = completed_workers
+        completed_workers += 1
+        if callback is None:
+            return
+        total_now = len(worker_tasks)
+        still_scaling = scaling_active and time.monotonic() < scale_until
+        if not still_scaling and completed_workers == total_now:
+            callback(done_idx, total_now, end=True)
+        else:
+            callback(done_idx, max(total_now, done_idx + 2), end=True)
 
     def spawn_worker() -> None:
         nonlocal next_worker_id
@@ -412,8 +449,8 @@ async def run_tcp_transfer(
                 progress=progress,
                 is_cancelled=is_cancelled,
                 errors=errors,
-                callback=callback,
-                total_planned=initial_streams,
+                on_start=on_worker_start if callback is not None else None,
+                on_end=on_worker_end if callback is not None else None,
             )
         )
         worker_tasks.append(task)
@@ -422,15 +459,17 @@ async def run_tcp_transfer(
         spawn_worker()
 
     async def sampler_loop() -> None:
+        nonlocal scaling_active
         interval = min(0.25, max(0.05, duration / 10.0))
-        scale_until = start + (duration * 0.4)
         while not is_cancelled() and time.monotonic() < deadline:
             await asyncio.sleep(interval)
             now = time.monotonic()
             prev_t, prev_b = progress.samples[-1]
             progress.snapshot(now)
             dt = now - prev_t
-            if threads is None and now < scale_until and dt > 0.0:
+            if scaling_active and now >= scale_until:
+                scaling_active = False
+            if scaling_active and dt > 0.0:
                 recent_bps = ((progress.bytes_transferred - prev_b) * 8.0) / dt
                 target = desired_stream_count(recent_bps, len(worker_tasks))
                 while len(worker_tasks) < target:
@@ -457,6 +496,7 @@ async def run_tcp_transfer(
             await worker_tasks[idx]
             idx += 1
     finally:
+        scaling_active = False
         sampler_task.cancel()
         if loaded_ping_task is not None and not loaded_ping_task.done():
             loaded_ping_task.cancel()
@@ -477,10 +517,14 @@ async def run_tcp_transfer(
     progress.snapshot(stop)
     elapsed = max(stop - start, 1e-6)
 
-    if progress.bytes_transferred == 0 and errors and not is_cancelled():
+    if progress.bytes_transferred == 0 and not is_cancelled():
+        if errors:
+            raise SpeedtestTransferError(
+                f"All TCP {direction} workers failed: {errors[0]}"
+            ) from errors[0]
         raise SpeedtestTransferError(
-            f"All TCP {direction} workers failed: {errors[0]}"
-        ) from errors[0]
+            f"TCP {direction} transfer completed with 0 bytes transferred"
+        )
 
     bps = estimate_bandwidth_bps(progress.samples, progress.bytes_transferred, elapsed)
     return TransferResult(

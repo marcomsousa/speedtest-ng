@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, Self, TypeVar
 
 from .async_client import AsyncSpeedtest
 from .models import FakeShutdownEvent, ProtocolName, SpeedtestResults, do_nothing
@@ -42,7 +42,7 @@ class Speedtest:
         self._async.results._share_callback = self._share_sync
         self.get_config()
 
-    def __enter__(self) -> Speedtest:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *_: object) -> None:
@@ -124,6 +124,8 @@ class Speedtest:
 
     @results.setter
     def results(self, value: SpeedtestResults) -> None:
+        if value._share_callback is None:
+            value._share_callback = self._share_sync
         self._async.results = value
 
     @property

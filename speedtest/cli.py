@@ -100,13 +100,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Generate and provide a URL to the speedtest.net share results image.",
     )
-    parser.add_argument(
+    output_group = parser.add_mutually_exclusive_group()
+    output_group.add_argument(
         "--simple",
         action="store_true",
         default=False,
         help="Suppress verbose output, only show basic information.",
     )
-    parser.add_argument(
+    output_group.add_argument(
         "--csv",
         action="store_true",
         default=False,
@@ -124,7 +125,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=False,
         help="Print CSV headers and exit.",
     )
-    parser.add_argument(
+    output_group.add_argument(
         "--json",
         action="store_true",
         default=False,
@@ -207,8 +208,7 @@ def _handle_sigint(
 ) -> Callable[[int, Any], None]:
     def _handler(_signum: int, _frame: Any) -> None:
         shutdown_event.set()
-        _printer("\nCancelling...", error=True)
-        raise SystemExit(0)
+        raise KeyboardInterrupt
 
     return _handler
 
@@ -242,6 +242,9 @@ def _run_shell(
     if not args.download and not args.upload:
         raise SpeedtestCLIError("Cannot supply both --no-download and --no-upload")
 
+    if args.timeout <= 0:
+        raise SpeedtestCLIError("--timeout must be greater than 0")
+
     if len(args.csv_delimiter) != 1:
         raise SpeedtestCLIError("--csv-delimiter must be a single character")
 
@@ -274,105 +277,117 @@ def _run_shell(
         _printer("Cannot retrieve speedtest configuration", error=True)
         raise SpeedtestCLIError(err) from err
 
-    if args.list:
-        try:
-            client.get_servers()
-        except ServersRetrievalError as err:
-            _printer("Cannot retrieve speedtest server list", error=True)
-            raise SpeedtestCLIError(err) from err
+    with client:
+        if args.list:
+            try:
+                client.get_servers()
+            except ServersRetrievalError as err:
+                _printer("Cannot retrieve speedtest server list", error=True)
+                raise SpeedtestCLIError(err) from err
 
-        for _, servers in sorted(client.servers.items()):
-            for server in servers:
-                line = (
-                    f"{int(server['id']):5d}) {server['sponsor']} "
-                    f"({server['name']}, {server['country']}) "
-                    f"[{float(server['d']):0.2f} km]"
-                )
-                try:
-                    _printer(line)
-                except OSError as err:
-                    if err.errno != errno.EPIPE:
+            for _, servers in sorted(client.servers.items()):
+                for server in servers:
+                    line = (
+                        f"{int(server['id']):5d}) {server['sponsor']} "
+                        f"({server['name']}, {server['country']}) "
+                        f"[{float(server['d']):0.2f} km]"
+                    )
+                    try:
+                        _printer(line)
+                    except OSError as err:
+                        if err.errno == errno.EPIPE:
+                            raise SystemExit(0) from None
                         raise
-        raise SystemExit(0)
+            raise SystemExit(0)
 
-    isp = client.config.get("client", {}).get("isp", "Unknown")
-    ip_addr = client.config.get("client", {}).get("ip", "Unknown")
-    _printer(f"Testing from {isp} ({ip_addr})...", quiet=quiet)
+        isp = client.config.get("client", {}).get("isp", "Unknown")
+        ip_addr = client.config.get("client", {}).get("ip", "Unknown")
+        _printer(f"Testing from {isp} ({ip_addr})...", quiet=quiet)
 
-    if not args.mini:
-        _printer("Retrieving speedtest.net server list...", quiet=quiet)
-        try:
-            client.get_servers(servers=args.server, exclude=args.exclude)
-        except NoMatchedServers as err:
-            raise SpeedtestCLIError(
-                f"No matched servers: {_format_server_ids(args.server)}"
-            ) from err
-        except ServersRetrievalError as err:
-            _printer("Cannot retrieve speedtest server list", error=True)
-            raise SpeedtestCLIError(err) from err
-        except InvalidServerIDType as err:
-            raise SpeedtestCLIError(
-                f"{_format_server_ids(args.server)} is an invalid server type, "
-                "must be an int"
-            ) from err
+        if not args.mini:
+            _printer("Retrieving speedtest.net server list...", quiet=quiet)
+            try:
+                client.get_servers(servers=args.server, exclude=args.exclude)
+            except NoMatchedServers as err:
+                raise SpeedtestCLIError(
+                    f"No matched servers: {_format_server_ids(args.server)}"
+                ) from err
+            except ServersRetrievalError as err:
+                _printer("Cannot retrieve speedtest server list", error=True)
+                raise SpeedtestCLIError(err) from err
+            except InvalidServerIDType as err:
+                raise SpeedtestCLIError(
+                    f"{_format_server_ids(args.server)} is an invalid server type, "
+                    "must be an int"
+                ) from err
 
-        if args.server and len(args.server) == 1:
-            _printer("Retrieving information for the selected server...", quiet=quiet)
+            if args.server and len(args.server) == 1:
+                _printer(
+                    "Retrieving information for the selected server...", quiet=quiet
+                )
+            else:
+                _printer("Selecting best server based on ping...", quiet=quiet)
+            client.get_best_server()
         else:
-            _printer("Selecting best server based on ping...", quiet=quiet)
-        client.get_best_server()
-    else:
-        client.get_best_server(client.set_mini_server(args.mini))
+            client.get_best_server(client.set_mini_server(args.mini))
 
-    results = client.results
-    srv = results.server
-    _printer(
-        f"Hosted by {srv.get('sponsor', '')} ({srv.get('name', '')}) "
-        f"[{float(srv.get('d', 0.0)):0.2f} km]: {srv.get('latency', 0.0)} ms",
-        quiet=quiet,
-    )
-
-    unit_name, unit_divisor = args.units
-    threads = 1 if args.single else None
-
-    if args.download:
-        _printer("Testing download speed", quiet=quiet, end="\n" if args.debug else "")
-        client.download(callback=callback, threads=threads)
-        dl_mbps = (results.download / 1_000_000.0) / unit_divisor
-        _printer(f"Download: {dl_mbps:0.2f} M{unit_name}/s", quiet=quiet)
-    else:
-        _printer("Skipping download test", quiet=quiet)
-
-    if args.upload:
-        _printer("Testing upload speed", quiet=quiet, end="\n" if args.debug else "")
-        client.upload(
-            callback=callback,
-            pre_allocate=args.pre_allocate,
-            threads=threads,
-        )
-        ul_mbps = (results.upload / 1_000_000.0) / unit_divisor
-        _printer(f"Upload: {ul_mbps:0.2f} M{unit_name}/s", quiet=quiet)
-    else:
-        _printer("Skipping upload test", quiet=quiet)
-
-    if not args.simple and args.share:
-        results.share()
-
-    if args.simple:
-        dl_mbps = (results.download / 1_000_000.0) / unit_divisor
-        ul_mbps = (results.upload / 1_000_000.0) / unit_divisor
+        results = client.results
+        srv = results.server
         _printer(
-            f"Ping: {results.ping} ms\n"
-            f"Download: {dl_mbps:0.2f} M{unit_name}/s\n"
-            f"Upload: {ul_mbps:0.2f} M{unit_name}/s"
+            f"Hosted by {srv.get('sponsor', '')} ({srv.get('name', '')}) "
+            f"[{float(srv.get('d', 0.0)):0.2f} km]: {srv.get('latency', 0.0)} ms",
+            quiet=quiet,
         )
-    elif args.csv:
-        _printer(results.csv(delimiter=args.csv_delimiter))
-    elif args.json:
-        _printer(results.json())
 
-    if args.share and not machine_format:
-        _printer(f"Share results: {results.share()}")
+        unit_name, unit_divisor = args.units
+        threads = 1 if args.single else None
+
+        if args.download:
+            _printer(
+                "Testing download speed",
+                quiet=quiet,
+                end="\n" if args.debug else "",
+            )
+            client.download(callback=callback, threads=threads)
+            dl_mbps = (results.download / 1_000_000.0) / unit_divisor
+            _printer(f"Download: {dl_mbps:0.2f} M{unit_name}/s", quiet=quiet)
+        else:
+            _printer("Skipping download test", quiet=quiet)
+
+        if args.upload:
+            _printer(
+                "Testing upload speed",
+                quiet=quiet,
+                end="\n" if args.debug else "",
+            )
+            client.upload(
+                callback=callback,
+                pre_allocate=args.pre_allocate,
+                threads=threads,
+            )
+            ul_mbps = (results.upload / 1_000_000.0) / unit_divisor
+            _printer(f"Upload: {ul_mbps:0.2f} M{unit_name}/s", quiet=quiet)
+        else:
+            _printer("Skipping upload test", quiet=quiet)
+
+        if not args.simple and args.share:
+            results.share()
+
+        if args.simple:
+            dl_mbps = (results.download / 1_000_000.0) / unit_divisor
+            ul_mbps = (results.upload / 1_000_000.0) / unit_divisor
+            _printer(
+                f"Ping: {results.ping} ms\n"
+                f"Download: {dl_mbps:0.2f} M{unit_name}/s\n"
+                f"Upload: {ul_mbps:0.2f} M{unit_name}/s"
+            )
+        elif args.csv:
+            _printer(results.csv(delimiter=args.csv_delimiter))
+        elif args.json:
+            _printer(results.json())
+
+        if args.share and not machine_format:
+            _printer(f"Share results: {results.share()}")
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -381,11 +396,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         shell(argv)
     except KeyboardInterrupt:
         _printer("\nCancelling...", error=True)
+        raise SystemExit(130) from None
     except (SpeedtestException, SystemExit) as err:
         if isinstance(err, SystemExit):
             if err.code in (0, None):
                 return
-            if err.code == 2:
+            if isinstance(err.code, int):
                 raise
         msg = str(err) or repr(err)
         raise SystemExit(f"ERROR: {msg}") from err

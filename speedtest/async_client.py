@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Self
 
 from .exceptions import (
     SpeedtestBestServerFailure,
@@ -36,6 +36,7 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger("speedtest")
 _VALID_PROTOCOLS: tuple[ProtocolName, ...] = ("auto", "tcp", "http")
+_AUTO_TCP_PROBE_TIMEOUT_CAP = 3.0
 
 
 class AsyncSpeedtest:
@@ -75,20 +76,23 @@ class AsyncSpeedtest:
         self._best: dict[str, Any] = {}
         self.results = SpeedtestResults(secure=self._secure)
 
-    async def __aenter__(self) -> AsyncSpeedtest:
+    async def __aenter__(self) -> Self:
         return self
 
     async def __aexit__(self, *_: object) -> None:
         await self.aclose()
 
     def _get_session(self) -> aiohttp.ClientSession:
+        if self._external_session:
+            if self._session is None or self._session.closed:
+                raise RuntimeError("Injected aiohttp.ClientSession is closed")
+            return self._session
         if self._session is None or self._session.closed:
             self._session = create_session(
                 timeout=self._timeout,
                 source_address=self._source_address,
                 user_agent=build_user_agent(),
             )
-            self._external_session = False
         return self._session
 
     async def aclose(self) -> None:
@@ -132,6 +136,7 @@ class AsyncSpeedtest:
 
         session = self._get_session()
         self.servers.clear()
+        self.closest.clear()
         fetched = await fetch_servers(
             session,
             config=self.config,
@@ -180,9 +185,14 @@ class AsyncSpeedtest:
         used_proto: Literal["tcp", "http"] = "http"
 
         if self._protocol in ("auto", "tcp"):
+            tcp_timeout = (
+                min(self._timeout, _AUTO_TCP_PROBE_TIMEOUT_CAP)
+                if self._protocol == "auto"
+                else self._timeout
+            )
             tcp_result = await measure_tcp_latency(
                 server,
-                probe_timeout=self._timeout,
+                probe_timeout=tcp_timeout,
                 source_address=self._source_address,
             )
             if tcp_result is not None:
