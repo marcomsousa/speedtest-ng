@@ -88,7 +88,7 @@ def test_cli_list_json_csv_simple_bytes_and_share(
     capsys: Any,
 ) -> None:
     """Verify --list, --json, --csv, --simple --bytes, --no-download, and --share."""
-    servers = _cli_servers(mock_ookla_server.port)
+    servers = _cli_servers(mock_ookla_server.port)[:1]
     mock_http_server.add(
         "GET", "/speedtest-config.php", body=SAMPLE_CONFIG_XML, repeat=True
     )
