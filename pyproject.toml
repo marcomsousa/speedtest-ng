@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "speedtest-ng"
-version = "3.0.1"
+dynamic = ["version"]
 description = "Modern async & raw-TCP command line interface and Python library for testing internet bandwidth using speedtest.net"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -25,6 +25,7 @@ classifiers = [
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
   "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
   "Typing :: Typed",
 ]
 dependencies = ["aiohttp>=3.10.0"]
@@ -41,16 +42,27 @@ Changelog = "https://github.com/marcomsousa/speedtest-ng/blob/master/CHANGELOG.m
 
 [dependency-groups]
 dev = [
-  "aioresponses>=0.7.8",
-  "mypy>=1.15.0",
-  "pytest>=8.3.0",
-  "pytest-asyncio>=0.25.0",
-  "pytest-cov>=6.0.0",
-  "ruff>=0.11.0",
+  "mypy>=2.4.0",
+  "pytest>=9.2.0",
+  "pytest-asyncio>=1.5.0",
+  "pytest-cov>=7.1.0",
+  "ruff>=0.17.0",
 ]
+
+[tool.hatch.version]
+path = "speedtest/models.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["speedtest"]
+
+[tool.hatch.build.targets.sdist]
+exclude = [
+  "/.coverage",
+  "/.github",
+  "/AGENTS.md",
+  "/PLAN.md",
+  "/uv.lock",
+]
 
 [tool.ruff]
 line-length = 88
@@ -64,15 +76,22 @@ select = [
   "C4",
   "E",
   "F",
+  "FURB",
   "I",
+  "PERF",
   "PT",
   "PTH",
+  "PYI",
   "RUF",
+  "S",
   "SIM",
   "TC",
   "UP",
   "W",
 ]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["speedtest"]

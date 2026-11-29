@@ -10,13 +10,13 @@ Modern, actively maintained **Python 3.11+** `asyncio` and raw-TCP (`OoklaServer
 
 > **Attribution:** `speedtest-ng` is an independent continuation of Matt Martz's archived [`sivel/speedtest-cli`](https://github.com/sivel/speedtest-cli) project (`Copyright 2012 Matt Martz`), preserving the **Apache License 2.0** and full Git history.
 
-## What's New in `3.0.0`
+## Highlights (`3.x`)
 
-- **Native `AsyncSpeedtest` + Injectable `aiohttp.ClientSession`:** Run directly on an existing `asyncio` event loop without thread-pool blocking, while keeping the synchronous `Speedtest` facade 100% drop-in compatible.
-- **Clean-Room `OoklaServer` Raw TCP (`:8080`) Transport + Automatic HTTP Fallback:** Speaks `HI`/`HELLO`, `PING`/`PONG`, `DOWNLOAD`, `UPLOAD`, `QUIT` with 256 KiB shared `memoryview` buffers and transparent fallback to keep-alive `aiohttp` when port `8080` is unreachable.
-- **Dynamic Multi-Stream Scaling & Statistical Windowing:** Scales streams dynamically on Gigabit+ links, discards TCP slow-start warm-up and outliers via trimmed mean, and reports additive `jitter`, `packet_loss`, `loaded_ping_download`, `loaded_ping_upload`, and `protocol` fields.
-- **Modern JSON Server Discovery:** Queries Speedtest.net's `/api/js/servers` endpoint first (fixing stale/distant 10-server XML fallbacks) with automatic XML fallback and HTTPS (`secure=True`) by default.
-- **Reliability & Leak Fixes:** Eliminates phantom `1,800,000 ms` latency values on unreachable servers, removes multi-MB per-request upload buffer allocations and stdout/stderr fd wrapping leaks, refreshes timestamps between reused runs, and removes Python 2.4–3.10 shims.
+- **Native `AsyncSpeedtest` + Injectable `aiohttp.ClientSession`:** Run directly on an existing `asyncio` event loop without thread-pool blocking, while keeping the synchronous `Speedtest` facade 100% drop-in compatible across Python `3.11`–`3.15`.
+- **Clean-Room `OoklaServer` Raw TCP (`:8080`) Transport + Automatic HTTP Fallback:** Speaks `HI`/`HELLO`, `PING`/`PONG`, `DOWNLOAD`, `UPLOAD`, `QUIT` with zero-copy 256 KiB buffers and transparent fallback to keep-alive `aiohttp` when port `8080` is blocked or returns premature EOF.
+- **Dynamic Multi-Stream Scaling & Statistical Windowing:** Scales streams dynamically on Gigabit+ links, sustains full-duration worker pools over both TCP and HTTP, discards TCP slow-start warm-up and outliers via trimmed mean, and reports additive `jitter`, `packet_loss`, `loaded_ping_download`, `loaded_ping_upload`, and `protocol` fields.
+- **Modern JSON Server Discovery:** Queries Speedtest.net's `/api/js/servers` endpoint first (fixing stale/distant 10-server XML fallbacks) with automatic XML fallback, bounded metadata payload reads, and HTTPS (`secure=True`) by default.
+- **Reliability & Leak Fixes:** Eliminates phantom `1,800,000 ms` latency values on unreachable servers, prevents TCP ping stream desync and fake-positive rejected HTTP uploads, removes multi-MB per-request upload buffer allocations and stdout/stderr fd wrapping leaks, and refreshes timestamps between reused runs.
 
 ## Installation
 

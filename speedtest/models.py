@@ -15,7 +15,7 @@ from .exceptions import ShareResultsConnectFailure
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-__version__ = "3.0.1"
+__version__ = "3.1.0"
 
 ProtocolName = Literal["auto", "tcp", "http"]
 ActiveProtocol = Literal["tcp", "http"]

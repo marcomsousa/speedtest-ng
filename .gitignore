@@ -1,39 +1,23 @@
-*.py[co]
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
 
-# Packages
+# Distribution / packaging
+build/
+dist/
 *.egg
-*.egg-info
-dist
-build
-eggs
-parts
-bin
-var
-sdist
-develop-eggs
-.installed.cfg
+*.egg-info/
 
-# Installer logs
-pip-log.txt
-
-# Unit test / coverage reports
-.coverage
-.tox
-
-#Translations
-*.mo
-
-#Mr Developer
-.mr.developer.cfg
-
-# Modern Python tooling & local environments
+# Environments
+.env
 .venv/
+
+# Tool caches & coverage
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
 .mypy_cache/
 .pytest_cache/
 .ruff_cache/
-.env
-__pycache__/
-htmlcov/
-coverage.xml
-*.egg-info/
-
+.tox/

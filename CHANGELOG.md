@@ -5,6 +5,38 @@ All notable changes to `speedtest-ng` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0] - 2026-11-29
+
+### Added
+
+- Official Python `3.15` support (classifiers and CI matrix `3.11`–`3.15`).
+- Concurrent loaded-latency (`loaded_ping_download` / `loaded_ping_upload`) probing during HTTP fallback transfers for feature parity with the TCP transport.
+- Bounded metadata response size caps (`10 MiB` for config/server lists, `2 MiB` for Speedtest Mini probes, `1 MiB` for share API responses) to guard against unbounded memory growth.
+- Dependabot configuration (`.github/dependabot.yml` for `uv` and `github-actions`) and `workflow_run`-gated `.github/workflows/dependabot-auto-merge.yml`.
+- Release verification gate in `.github/workflows/publish.yml` (runs `ruff`, `mypy`, `pytest`, and release-tag/version validation before publishing to PyPI) and isolated wheel install smoke tests in `.github/workflows/ci.yml`.
+
+### Changed
+
+- Migrated package versioning to Hatch dynamic versioning backed by `speedtest/models.py::__version__` (single source of truth) and excluded dev/repo metadata (`uv.lock`, `AGENTS.md`, `.github`, `.coverage`) from source distributions (`sdist`).
+- Refactored `run_http_transfer()` to use a looping worker pool sustaining load for the configured duration (improving Gigabit+ HTTP accuracy) and zero-copy 256 KiB upload chunks without per-chunk copies or `asyncio.sleep(0)` overhead.
+- Capped TCP latency probe timeout to `min(timeout, 3.0)` under `protocol="auto"` so firewalled/blackholed port `8080` falls back to HTTP promptly.
+- Replaced `aioresponses` (and its `aiohttp 3.14` monkeypatch) across the offline test suite with an in-process `aiohttp.web` loopback HTTP server (`MockSpeedtestHTTPServer`) exercising real streaming, keep-alive, and HTTP headers; raised dev dependency lower bounds and upgraded `uv.lock`.
+- Hardened Ruff lint selection (`FURB`, `PERF`, `PYI`, `S`), adopted `typing.Self` for context managers, pinned GitHub Actions to commit SHAs, rewrote `CONTRIBUTING.md`, and removed obsolete `PLAN.md` and `speedtest-cli.1`.
+
+### Fixed
+
+- **HTTP upload status validation:** `run_http_transfer()` now verifies HTTP `200` on upload responses and rolls back tentative bytes on rejected (`4xx`/`5xx`) uploads instead of reporting fake positive speeds.
+- **TCP premature EOF fallback:** `run_tcp_transfer()` now raises `SpeedtestTransferError` when a transfer completes with `0` bytes (even without an exception), allowing `protocol="auto"` to fall back transparently to HTTP.
+- **TCP ping stream desync & dead-socket looping:** `OoklaTCPConnection.ping()` closes and aborts remaining probes on `TimeoutError`, `OSError`, or EOF so delayed `PONG` responses never corrupt subsequent RTT probes.
+- **TCP chunk framing & teardown safety:** `upload_chunk()` checks deadline/cancellation before writing the `UPLOAD` header, `_tcp_worker` breaks on partial chunks to prevent desynchronized commands, `parse_tcp_target()` strips IPv6 brackets from tuple hosts, and `OoklaTCPConnection.close()` bounds `wait_closed()` with a timeout.
+- **Dynamic scaling CLI progress output:** Progress callbacks emit the final end-of-transfer newline once when the last worker completes rather than mid-transfer after stream scaling.
+- **Stale `closest` cache on re-discovery:** `AsyncSpeedtest.get_servers()` now clears `self.closest` alongside `self.servers`.
+- **XML fallback HTTPS upgrade:** `resolve_server_url()` now upgrades XML-discovered `http://` server URLs to `https://` when `secure=True` (only explicit falsy `https_functional` opts out).
+- **Speedtest Mini URL parsing:** `resolve_mini_server()` now accepts scheme-less host/IP inputs (e.g. `172.18.66.1`), strips query strings cleanly, and validates missing hostnames upfront.
+- **Closed external `ClientSession` guard:** `AsyncSpeedtest._get_session()` now raises `RuntimeError` if an injected external session has been closed rather than silently creating an unowned internal session; `Speedtest.results` setter preserves `_share_callback`.
+- **CLI validation & signal safety:** Put `--simple`/`--csv`/`--json` in a mutually exclusive group, validated `--timeout > 0`, broke immediately on `EPIPE` in `--list`, and made `SIGINT` handling signal-safe (exiting with POSIX code `130`).
+- **Deterministic FD leak test:** Added `wait_idle()` synchronization on loopback mock servers to eliminate the cross-thread server socket teardown race that failed `test_no_file_descriptor_leaks` in CI.
+
 ## [3.0.1] - 2026-11-21
 
 ### Fixed
