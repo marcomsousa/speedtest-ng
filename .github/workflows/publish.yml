@@ -8,25 +8,65 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
-  publish:
-    name: Build and publish to PyPI
+  verify:
+    name: Verify release build
     runs-on: ubuntu-latest
-    environment: pypi
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Set up uv and Python 3.14
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          enable-cache: true
+          python-version: "3.14"
+
+      - name: Install dependencies
+        run: uv sync --locked --all-groups
+
+      - name: Verify release tag matches package version
+        if: github.event_name == 'release'
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          uv run python -c "
+          import os, speedtest
+          expected = f'v{speedtest.__version__}'
+          actual = os.environ['RELEASE_TAG']
+          assert actual == expected, f'Release tag {actual!r} != {expected!r}'
+          print(f'Verified release tag matches {expected}')
+          "
+
+      - name: Lint, typecheck, and run offline tests
+        run: |
+          uv run ruff check --no-fix .
+          uv run ruff format --check .
+          uv run mypy speedtest tests
+          uv run pytest
+
+  publish:
+    name: Build and publish to PyPI
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.4.0
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
 
       - name: Build wheel and sdist
         run: uv build
 
       - name: Publish distributions to PyPI (OIDC)
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
         with:
           attestations: true

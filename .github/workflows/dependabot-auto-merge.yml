@@ -1,0 +1,78 @@
+name: Dependabot Auto-Merge
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types:
+      - completed
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  auto-merge:
+    name: Auto-merge Dependabot PR
+    runs-on: ubuntu-latest
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/')
+
+    steps:
+      - name: Verify and squash-merge Dependabot PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          REPO: ${{ github.repository }}
+          REPO_OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+
+          PR_JSON="$(
+            gh api -X GET "repos/${REPO}/pulls" \
+              -f state=open \
+              -f base=master \
+              -f "head=${REPO_OWNER}:${HEAD_BRANCH}" \
+              --jq '.[0] // empty'
+          )"
+
+          if [[ -z "${PR_JSON}" ]]; then
+            echo "No open PR found for ${REPO_OWNER}:${HEAD_BRANCH}; skipping."
+            exit 0
+          fi
+
+          PR_NUMBER="$(jq -r '.number' <<<"${PR_JSON}")"
+          PR_AUTHOR="$(jq -r '.user.login' <<<"${PR_JSON}")"
+          PR_HEAD_SHA="$(jq -r '.head.sha' <<<"${PR_JSON}")"
+          PR_HEAD_REPO="$(jq -r '.head.repo.full_name' <<<"${PR_JSON}")"
+          PR_DRAFT="$(jq -r '.draft' <<<"${PR_JSON}")"
+
+          if [[ "${PR_AUTHOR}" != "dependabot[bot]" ]]; then
+            echo "PR #${PR_NUMBER} author is ${PR_AUTHOR}, not dependabot[bot]; skipping."
+            exit 0
+          fi
+
+          if [[ "${PR_HEAD_REPO}" != "${REPO}" ]]; then
+            echo "PR #${PR_NUMBER} originates from ${PR_HEAD_REPO}, not ${REPO}; skipping."
+            exit 0
+          fi
+
+          if [[ "${PR_DRAFT}" == "true" ]]; then
+            echo "PR #${PR_NUMBER} is a draft; skipping."
+            exit 0
+          fi
+
+          if [[ "${PR_HEAD_SHA}" != "${HEAD_SHA}" ]]; then
+            echo "PR #${PR_NUMBER} head SHA (${PR_HEAD_SHA}) moved past tested SHA (${HEAD_SHA}); skipping."
+            exit 0
+          fi
+
+          echo "CI succeeded for Dependabot PR #${PR_NUMBER} (${HEAD_SHA}); merging..."
+          gh pr merge "${PR_NUMBER}" \
+            --repo "${REPO}" \
+            --squash \
+            --delete-branch \
+            --match-head-commit "${HEAD_SHA}"
