@@ -1,33 +1,22 @@
-"""Shared fixtures and threaded loopback mock OoklaServer for offline tests."""
+"""Shared fixtures and loopback mock TCP/HTTP servers for offline tests."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
-import inspect
+import json
+import re
 import threading
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
-from unittest.mock import Mock
 
-import aiohttp
 import pytest
+from aiohttp import web
+
+from speedtest.transport import http as http_transport
 
 if TYPE_CHECKING:
-    from collections.abc import Coroutine, Iterator
-
-if "stream_writer" in inspect.signature(aiohttp.ClientResponse.__init__).parameters:
-    _orig_client_response_init = aiohttp.ClientResponse.__init__
-
-    def _compat_client_response_init(
-        self: aiohttp.ClientResponse,
-        *args: Any,
-        **kwargs: Any,
-    ) -> None:
-        kwargs.setdefault("stream_writer", Mock())
-        _orig_client_response_init(self, *args, **kwargs)
-
-    aiohttp.ClientResponse.__init__ = _compat_client_response_init  # type: ignore[method-assign]
+    from collections.abc import Awaitable, Callable, Coroutine, Iterator
 
 SAMPLE_CONFIG_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <settings>
@@ -101,9 +90,13 @@ SAMPLE_SERVERS_XML = """<?xml version="1.0" encoding="UTF-8"?>
 </settings>
 """
 
+_HOST_PREFIX_RE = re.compile(
+    r"^/__host__/(?P<scheme>https?)/(?P<host>[^/]+)(?P<path>/.*)$"
+)
+
 
 class _LoopThread:
-    """Dedicated background event loop thread for MockOoklaServer."""
+    """Dedicated background event loop thread for loopback mock servers."""
 
     def __init__(self) -> None:
         self.loop = asyncio.new_event_loop()
@@ -120,12 +113,252 @@ class _LoopThread:
 
 
 @dataclass
+class RecordedHTTPRequest:
+    """Metadata captured for each request handled by ``MockSpeedtestHTTPServer``."""
+
+    method: str
+    scheme: str
+    host: str
+    path: str
+    query_string: str
+    headers: dict[str, str]
+    body_length: int
+
+
+@dataclass
+class _RouteRule:
+    method: str
+    path_pattern: str | re.Pattern[str]
+    status: int = 200
+    body: bytes | str = b""
+    content_type: str = "text/plain"
+    headers: dict[str, str] = field(default_factory=dict)
+    repeat: bool = False
+    drop: bool = False
+    scheme: str | None = None
+    host: str | None = None
+    callback: (
+        Callable[
+            [web.Request, bytes, str, str, str],
+            web.StreamResponse | Awaitable[web.StreamResponse],
+        ]
+        | None
+    ) = None
+
+    def matches(self, method: str, scheme: str, host: str, path: str) -> bool:
+        if self.method != "*" and self.method != method:
+            return False
+        if self.scheme is not None and self.scheme != scheme:
+            return False
+        if self.host is not None and self.host != host:
+            return False
+        if isinstance(self.path_pattern, re.Pattern):
+            return self.path_pattern.search(path) is not None
+        return path == self.path_pattern
+
+
+@dataclass
+class MockSpeedtestHTTPServer:
+    """In-process ``aiohttp.web`` loopback server replacing ``aioresponses``."""
+
+    rules: list[_RouteRule] = field(default_factory=list)
+    requests: list[RecordedHTTPRequest] = field(default_factory=list)
+    _runner: web.AppRunner | None = field(default=None, init=False, repr=False)
+    _site: web.TCPSite | None = field(default=None, init=False, repr=False)
+    _loop_thread: _LoopThread | None = field(default=None, init=False, repr=False)
+    port: int = field(default=0, init=False)
+
+    @property
+    def base_url(self) -> str:
+        """Return ``http://127.0.0.1:<port>`` for this loopback server."""
+        return f"http://127.0.0.1:{self.port}"
+
+    def speedtest_url(
+        self,
+        path: str,
+        *,
+        secure: bool,
+        host: str = http_transport.SPEEDTEST_HOST,
+    ) -> str:
+        """Build a loopback URL preserving logical scheme and host for routing."""
+        scheme = "https" if secure else "http"
+        return f"{self.base_url}/__host__/{scheme}/{host}{path}"
+
+    def add(
+        self,
+        method: str,
+        path: str | re.Pattern[str],
+        *,
+        status: int = 200,
+        body: bytes | str = b"",
+        json_body: Any | None = None,
+        headers: dict[str, str] | None = None,
+        repeat: bool = False,
+        drop: bool = False,
+        scheme: str | None = None,
+        host: str | None = None,
+        callback: (
+            Callable[
+                [web.Request, bytes, str, str, str],
+                web.StreamResponse | Awaitable[web.StreamResponse],
+            ]
+            | None
+        ) = None,
+    ) -> None:
+        """Register an ordered HTTP route rule (one-shot unless ``repeat=True``)."""
+        payload = body
+        content_type = "text/plain"
+        if json_body is not None:
+            payload = json.dumps(json_body).encode("utf-8")
+            content_type = "application/json"
+        self.rules.append(
+            _RouteRule(
+                method=method.upper(),
+                path_pattern=path,
+                status=status,
+                body=payload,
+                content_type=content_type,
+                headers=dict(headers or {}),
+                repeat=repeat,
+                drop=drop,
+                scheme=scheme,
+                host=host,
+                callback=callback,
+            )
+        )
+
+    def clear(self) -> None:
+        """Clear all registered route rules and recorded requests."""
+        self.rules.clear()
+        self.requests.clear()
+
+    async def start(self) -> None:
+        """Bind the ``aiohttp.web`` server on an ephemeral loopback port."""
+        app = web.Application(client_max_size=64 * 1024 * 1024)
+        app.router.add_route("*", "/{tail:.*}", self._handle)
+        runner = web.AppRunner(app, access_log=None)
+        await runner.setup()
+        site = web.TCPSite(runner, host="127.0.0.1", port=0)
+        await site.start()
+        self._runner = runner
+        self._site = site
+        server = site._server
+        assert isinstance(server, asyncio.Server)
+        assert server.sockets
+        self.port = int(server.sockets[0].getsockname()[1])
+
+    async def _handle(self, request: web.Request) -> web.StreamResponse:
+        raw_path = request.path
+        match = _HOST_PREFIX_RE.match(raw_path)
+        if match:
+            logical_scheme = match.group("scheme")
+            logical_host = match.group("host")
+            logical_path = match.group("path")
+        else:
+            logical_scheme = request.scheme
+            logical_host = request.host
+            logical_path = raw_path
+
+        matched_rule: _RouteRule | None = None
+        for idx, rule in enumerate(self.rules):
+            if rule.matches(request.method, logical_scheme, logical_host, logical_path):
+                matched_rule = rule
+                if not rule.repeat:
+                    self.rules.pop(idx)
+                break
+
+        if matched_rule is None:
+            return web.Response(
+                status=404,
+                text=f"No mock route for {request.method} {logical_scheme}://{logical_host}{logical_path}",
+            )
+
+        if matched_rule.drop:
+            # Send headers promising a body then close transport so aiohttp
+            # raises ClientPayloadError deterministically without keep-alive retry.
+            resp = web.StreamResponse(
+                status=200,
+                headers={"Content-Length": "1024", "Connection": "close"},
+            )
+            await resp.prepare(request)
+            if request.transport is not None:
+                request.transport.close()
+            return resp
+
+        body_bytes = await request.read()
+        self.requests.append(
+            RecordedHTTPRequest(
+                method=request.method,
+                scheme=logical_scheme,
+                host=logical_host,
+                path=logical_path,
+                query_string=request.query_string,
+                headers=dict(request.headers),
+                body_length=len(body_bytes),
+            )
+        )
+
+        if matched_rule.callback is not None:
+            result = matched_rule.callback(
+                request,
+                body_bytes,
+                logical_scheme,
+                logical_host,
+                logical_path,
+            )
+            if isinstance(result, web.StreamResponse):
+                return result
+            return await result
+
+        raw_body = (
+            matched_rule.body.encode("utf-8")
+            if isinstance(matched_rule.body, str)
+            else matched_rule.body
+        )
+        return web.Response(
+            status=matched_rule.status,
+            body=raw_body,
+            content_type=matched_rule.content_type,
+            headers=matched_rule.headers,
+        )
+
+    async def _wait_idle(self) -> None:
+        """Wait until all keep-alive / active HTTP connections have closed."""
+        while True:
+            await asyncio.sleep(0)
+            runner = self._runner
+            if runner is None or runner.server is None or not runner.server.connections:
+                return
+            await asyncio.sleep(0.005)
+
+    def wait_idle(self, timeout: float = 5.0) -> None:
+        """Block until the background HTTP server has no open client connections."""
+        if self._loop_thread is not None:
+            self._loop_thread.run(asyncio.wait_for(self._wait_idle(), timeout=timeout))
+
+    async def stop(self) -> None:
+        """Stop the HTTP server and drain all remaining request handler tasks."""
+        if self._runner is not None:
+            await self._runner.cleanup()
+            self._runner = None
+            self._site = None
+        current = asyncio.current_task()
+        pending = [t for t in asyncio.all_tasks() if t is not current and not t.done()]
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
+
+@dataclass
 class MockOoklaServer:
     """In-process loopback OoklaServer simulator for deterministic TCP tests."""
 
     handshake_banner: bytes = b"HELLO 2.11 (2.11.7) test\n"
     ping_drop_indices: set[int] = field(default_factory=set)
     ping_bad_indices: set[int] = field(default_factory=set)
+    ping_eof_indices: set[int] = field(default_factory=set)
+    ping_delayed_indices: dict[int, float] = field(default_factory=dict)
     ping_delay: float = 0.0
     download_eof_immediately: bool = False
     download_chunk_limit: int | None = None
@@ -136,6 +369,7 @@ class MockOoklaServer:
     _server: asyncio.Server | None = field(default=None, init=False)
     _tasks: set[asyncio.Task[None]] = field(default_factory=set, init=False)
     _writers: set[asyncio.StreamWriter] = field(default_factory=set, init=False)
+    _loop_thread: _LoopThread | None = field(default=None, init=False, repr=False)
     port: int = field(default=0, init=False)
 
     async def start(self) -> None:
@@ -175,8 +409,11 @@ class MockOoklaServer:
                 elif text.startswith("PING "):
                     idx = ping_index
                     ping_index += 1
-                    if self.ping_delay > 0.0:
-                        await asyncio.sleep(self.ping_delay)
+                    delay = self.ping_delayed_indices.get(idx, self.ping_delay)
+                    if delay > 0.0:
+                        await asyncio.sleep(delay)
+                    if idx in self.ping_eof_indices:
+                        break
                     if idx in self.ping_drop_indices:
                         continue
                     if idx in self.ping_bad_indices:
@@ -225,6 +462,24 @@ class MockOoklaServer:
                 writer.close()
                 await writer.wait_closed()
 
+    async def _wait_idle(self) -> None:
+        """Wait on the server loop until all accepted client handlers exit."""
+        while True:
+            # Yield a turn so newly accepted or closing transports settle.
+            await asyncio.sleep(0)
+            if not self._tasks and not self._writers:
+                return
+            tasks = tuple(self._tasks)
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+            else:
+                await asyncio.sleep(0.005)
+
+    def wait_idle(self, timeout: float = 5.0) -> None:
+        """Block until the background mock server has closed all client sockets."""
+        if self._loop_thread is not None:
+            self._loop_thread.run(asyncio.wait_for(self._wait_idle(), timeout=timeout))
+
     async def stop(self) -> None:
         """Close all active client writers, tasks, and listening server."""
         if self._server is not None:
@@ -264,7 +519,25 @@ def mock_ookla_server() -> Iterator[MockOoklaServer]:
     """Start and tear down an in-process loopback OoklaServer on its own thread."""
     loop_thread = _LoopThread()
     server = MockOoklaServer()
+    server._loop_thread = loop_thread
     loop_thread.run(server.start())
+    try:
+        yield server
+    finally:
+        loop_thread.run(server.stop())
+        loop_thread.close()
+
+
+@pytest.fixture
+def mock_http_server(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[MockSpeedtestHTTPServer]:
+    """Start a real loopback ``aiohttp.web`` server and route speedtest URLs to it."""
+    loop_thread = _LoopThread()
+    server = MockSpeedtestHTTPServer()
+    server._loop_thread = loop_thread
+    loop_thread.run(server.start())
+    monkeypatch.setattr(http_transport, "speedtest_url", server.speedtest_url)
     try:
         yield server
     finally:

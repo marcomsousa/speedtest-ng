@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import copy
+import importlib.metadata
 import json
-import re
 import threading
 from typing import TYPE_CHECKING
 
 import pytest
-from aioresponses import aioresponses
 
 import speedtest
 from speedtest.exceptions import ShareResultsConnectFailure
@@ -17,7 +16,12 @@ from speedtest.models import FakeShutdownEvent, SpeedtestResults, distance
 from tests.conftest import SAMPLE_CONFIG_XML
 
 if TYPE_CHECKING:
-    from tests.conftest import MockOoklaServer
+    from tests.conftest import MockOoklaServer, MockSpeedtestHTTPServer
+
+
+def test_version_matches_package_metadata() -> None:
+    """Verify Hatch dynamic version matches ``speedtest.__version__``."""
+    assert speedtest.__version__ == importlib.metadata.version("speedtest-ng")
 
 
 def test_distance_and_fake_shutdown_event() -> None:
@@ -27,7 +31,7 @@ def test_distance_and_fake_shutdown_event() -> None:
     evt = FakeShutdownEvent()
     assert evt.is_set() is False
     assert evt.isSet() is False
-    assert speedtest.build_user_agent("3.0.0").startswith("speedtest-ng/3.0.0")
+    assert speedtest.build_user_agent("3.1.0").startswith("speedtest-ng/3.1.0")
     speedtest.do_nothing(1, a=2)
 
 
@@ -72,6 +76,7 @@ def test_speedtest_results_formats_and_share_guard() -> None:
 
 def test_sync_speedtest_facade_and_lazy_best(
     mock_ookla_server: MockOoklaServer,
+    mock_http_server: MockSpeedtestHTTPServer,
 ) -> None:
     """Exercise sync Speedtest outside an event loop including lazy .best."""
     servers_payload = [
@@ -90,76 +95,71 @@ def test_sync_speedtest_facade_and_lazy_best(
     ]
     evt = threading.Event()
 
-    with aioresponses() as mocked:
-        mocked.get(
-            re.compile(r"^https://www\.speedtest\.net/speedtest-config\.php"),
-            body=SAMPLE_CONFIG_XML,
-        )
-        mocked.get(
-            re.compile(r"^https://www\.speedtest\.net/api/js/servers"),
-            payload=copy.deepcopy(servers_payload),
-        )
-        mocked.post(
-            "https://www.speedtest.net/api/api.php",
-            body="resultid=777",
-        )
-        mocked.get(
-            "https://mini.example.com",
-            body='<script>var cfg = { upload_extension: "php" };</script>',
-        )
+    mock_http_server.add("GET", "/speedtest-config.php", body=SAMPLE_CONFIG_XML)
+    mock_http_server.add(
+        "GET", "/api/js/servers", json_body=copy.deepcopy(servers_payload)
+    )
+    mock_http_server.add("POST", "/api/api.php", body="resultid=777", repeat=True)
+    mock_http_server.add(
+        "GET",
+        "/mini",
+        body='<script>var cfg = { upload_extension: "php" };</script>',
+    )
 
-        with speedtest.Speedtest(
-            config={"length": {"download": 0.1, "upload": 0.1}},
-            shutdown_event=evt,
-        ) as api:
-            assert api.lat_lon == (41.3874, 2.1686)
-            assert api.best["id"] == "1"
-            # Second access uses already cached _best without re-probing
-            assert api.best["id"] == "1"
-            assert api.download() > 0.0
-            assert api.upload() > 0.0
-            assert api.results.share() == "https://www.speedtest.net/result/777.png"
-            # Cached second call returns immediately
-            assert api.results.share() == "https://www.speedtest.net/result/777.png"
+    with speedtest.Speedtest(
+        config={"length": {"download": 0.1, "upload": 0.1}},
+        shutdown_event=evt,
+    ) as api:
+        assert api.lat_lon == (41.3874, 2.1686)
+        assert api.best["id"] == "1"
+        assert api.best["id"] == "1"
+        assert api.download() > 0.0
+        assert api.upload() > 0.0
+        assert api.results.share() == "https://www.speedtest.net/result/777.png"
+        assert api.results.share() == "https://www.speedtest.net/result/777.png"
 
-            # Exercise property setters and set_mini_server delegation
-            api.config = dict(api.config)
-            api.lat_lon = (40.0, 3.0)
-            assert api.lat_lon == (40.0, 3.0)
-            api.servers = dict(api.servers)
-            api.closest = list(api.closest)
-            api._best = dict(api._best)
-            assert api._best["id"] == "1"
-            api.results = api.results
-            mini = api.set_mini_server("https://mini.example.com")
-            assert mini[0]["sponsor"] == "Speedtest Mini"
+        # Exercise property setters and set_mini_server delegation
+        api.config = dict(api.config)
+        api.lat_lon = (40.0, 3.0)
+        assert api.lat_lon == (40.0, 3.0)
+        api.servers = dict(api.servers)
+        api.closest = list(api.closest)
+        api._best = dict(api._best)
+        assert api._best["id"] == "1"
+
+        # Assigning a fresh SpeedtestResults preserves share capability
+        fresh = SpeedtestResults(download=1000.0, upload=500.0, ping=5.0)
+        api.results = fresh
+        assert api.results.share() == "https://www.speedtest.net/result/777.png"
+
+        mini = api.set_mini_server(f"{mock_http_server.base_url}/mini")
+        assert mini[0]["sponsor"] == "Speedtest Mini"
 
 
 async def test_sync_speedtest_works_inside_running_event_loop(
     mock_ookla_server: MockOoklaServer,
+    mock_http_server: MockSpeedtestHTTPServer,
 ) -> None:
     """Ensure sync Speedtest never crashes when called from an active event loop."""
-    with aioresponses() as mocked:
-        mocked.get(
-            re.compile(r"^https://www\.speedtest\.net/speedtest-config\.php"),
-            body=SAMPLE_CONFIG_XML,
-        )
-        mocked.get(
-            re.compile(r"^https://www\.speedtest\.net/api/js/servers"),
-            payload=[
-                {
-                    "url": f"http://127.0.0.1:{mock_ookla_server.port}/speedtest/upload.php",
-                    "lat": "41.39",
-                    "lon": "2.17",
-                    "name": "Loop",
-                    "country": "ES",
-                    "cc": "ES",
-                    "sponsor": "Loop",
-                    "id": "1",
-                    "host": f"127.0.0.1:{mock_ookla_server.port}",
-                }
-            ],
-        )
-        api = speedtest.Speedtest()
-        assert len(api.get_closest_servers()) == 1
-        api.close()
+    mock_http_server.add("GET", "/speedtest-config.php", body=SAMPLE_CONFIG_XML)
+    mock_http_server.add(
+        "GET",
+        "/api/js/servers",
+        json_body=[
+            {
+                "url": f"http://127.0.0.1:{mock_ookla_server.port}/speedtest/upload.php",
+                "lat": "41.39",
+                "lon": "2.17",
+                "name": "Loop",
+                "country": "ES",
+                "cc": "ES",
+                "sponsor": "Loop",
+                "id": "1",
+                "https_functional": 0,
+                "host": f"127.0.0.1:{mock_ookla_server.port}",
+            }
+        ],
+    )
+    api = speedtest.Speedtest()
+    assert len(api.get_closest_servers()) == 1
+    api.close()
