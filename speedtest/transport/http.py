@@ -34,9 +34,10 @@ from ..metrics import (
     TransferProgress,
     TransferResult,
     compute_latency_stats,
+    desired_stream_count,
     estimate_bandwidth_bps,
 )
-from ..models import build_user_agent, distance
+from ..models import address_family_for_source, build_user_agent, distance
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Mapping, Sequence
@@ -107,7 +108,8 @@ def create_session(
     local_addr = (source_address, 0) if source_address else None
     connector = _FastTCPConnector(
         limit=32,
-        limit_per_host=16,
+        limit_per_host=20,
+        family=address_family_for_source(source_address),
         local_addr=local_addr,
     )
     ua = user_agent or build_user_agent()
@@ -636,17 +638,21 @@ async def run_http_transfer(
         raw_ul = list(config.get("sizes", {}).get("upload", _UPLOAD_SIZES))
         sizes = list(reversed(raw_ul)) if raw_ul else list(reversed(_UPLOAD_SIZES))
 
-    default_threads = int(config.get("threads", {}).get(direction, 8))
-    max_workers = max(1, threads if threads is not None else default_threads)
+    default_threads = int(config.get("threads", {}).get(direction, 4))
+    initial_workers = max(1, threads if threads is not None else default_threads)
 
     progress = TransferProgress()
     errors: list[Exception] = []
     start = time.monotonic()
     deadline = start + max(0.05, duration)
+    scale_until = start + (duration * 0.4)
     progress.snapshot(start)
     stamp = int(time.time() * 1000)
     request_seq = 0
+    worker_tasks: list[asyncio.Task[None]] = []
+    next_worker_id = 0
     completed_workers = 0
+    scaling_active = threads is None
 
     def next_seq() -> int:
         nonlocal request_seq
@@ -654,16 +660,25 @@ async def run_http_transfer(
         request_seq += 1
         return seq
 
+    def on_worker_start(wid: int) -> None:
+        if callback is not None:
+            callback(wid, max(initial_workers, len(worker_tasks)), start=True)
+
     def on_worker_end() -> None:
         nonlocal completed_workers
         done_idx = completed_workers
         completed_workers += 1
-        if callback is not None:
-            callback(done_idx, max_workers, end=True)
+        if callback is None:
+            return
+        total_now = len(worker_tasks)
+        still_scaling = scaling_active and time.monotonic() < scale_until
+        if not still_scaling and completed_workers == total_now:
+            callback(done_idx, total_now, end=True)
+        else:
+            callback(done_idx, max(total_now, done_idx + 2), end=True)
 
     async def download_worker(worker_id: int) -> None:
-        if callback is not None:
-            callback(worker_id, max_workers, start=True)
+        on_worker_start(worker_id)
         try:
             while not is_cancelled() and time.monotonic() < deadline:
                 seq = next_seq()
@@ -691,15 +706,17 @@ async def run_http_transfer(
             on_worker_end()
 
     async def upload_worker(worker_id: int) -> None:
-        if callback is not None:
-            callback(worker_id, max_workers, start=True)
+        on_worker_start(worker_id)
         sep = "&" if "?" in target_url else "?"
+        req_sent = 0
+        req_timed_out_by_deadline = False
         try:
             while not is_cancelled() and time.monotonic() < deadline:
                 seq = next_seq()
                 size = sizes[seq % len(sizes)]
                 url = f"{target_url}{sep}x={stamp}.{seq}"
                 rem = max(0.1, deadline - time.monotonic())
+                req_timed_out_by_deadline = rem <= request_timeout
                 req_sent = 0
 
                 def record_req(count: int) -> None:
@@ -723,27 +740,53 @@ async def run_http_transfer(
                     await resp.read()
                     if resp.status != 200:
                         progress.rollback(req_sent)
+                        req_sent = 0
                         errors.append(
                             SpeedtestTransferError(f"HTTP {resp.status} on {url}")
                         )
                         break
+                    req_sent = 0
         except asyncio.CancelledError:
             raise
         except SpeedtestUploadTimeout:
             pass
-        except (aiohttp.ClientError, TimeoutError, OSError) as err:
+        except TimeoutError as err:
+            if not req_timed_out_by_deadline and time.monotonic() < deadline:
+                progress.rollback(req_sent)
+            errors.append(err)
+        except (aiohttp.ClientError, OSError) as err:
+            progress.rollback(req_sent)
             errors.append(err)
         finally:
             on_worker_end()
 
     worker_fn = download_worker if direction == "download" else upload_worker
-    tasks = [asyncio.create_task(worker_fn(i)) for i in range(max_workers)]
+
+    def spawn_worker() -> None:
+        nonlocal next_worker_id
+        wid = next_worker_id
+        next_worker_id += 1
+        worker_tasks.append(asyncio.create_task(worker_fn(wid)))
+
+    for _ in range(initial_workers):
+        spawn_worker()
 
     async def sampler_loop() -> None:
+        nonlocal scaling_active
         interval = min(0.25, max(0.05, duration / 10.0))
         while not is_cancelled() and time.monotonic() < deadline:
             await asyncio.sleep(interval)
-            progress.snapshot(time.monotonic())
+            now = time.monotonic()
+            prev_t, prev_b = progress.samples[-1]
+            progress.snapshot(now)
+            dt = now - prev_t
+            if scaling_active and now >= scale_until:
+                scaling_active = False
+            if scaling_active and dt > 0.0:
+                recent_bps = ((progress.bytes_transferred - prev_b) * 8.0) / dt
+                target = desired_stream_count(recent_bps, len(worker_tasks))
+                while len(worker_tasks) < target:
+                    spawn_worker()
 
     sampler_task = asyncio.create_task(sampler_loop())
     loaded_ping_task: asyncio.Task[float | None] | None = None
@@ -760,12 +803,16 @@ async def run_http_transfer(
 
     loaded_ping_ms: float | None = None
     try:
-        await asyncio.gather(*tasks)
+        idx = 0
+        while idx < len(worker_tasks):
+            await worker_tasks[idx]
+            idx += 1
     finally:
+        scaling_active = False
         sampler_task.cancel()
         if loaded_ping_task is not None and not loaded_ping_task.done():
             loaded_ping_task.cancel()
-        pending = [t for t in tasks if not t.done()]
+        pending = [t for t in worker_tasks if not t.done()]
         for task in pending:
             task.cancel()
         await asyncio.gather(sampler_task, *pending, return_exceptions=True)

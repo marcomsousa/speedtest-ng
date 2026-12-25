@@ -70,6 +70,12 @@ def test_cli_version_csv_header_and_validation_errors(capsys: Any) -> None:
     with pytest.raises(SpeedtestCLIError, match="--timeout must be greater than 0"):
         shell(["--timeout", "0"])
 
+    with pytest.raises(SpeedtestCLIError, match="--timeout must be greater than 0"):
+        shell(["--timeout", "nan"])
+
+    with pytest.raises(SpeedtestCLIError, match="--timeout must be greater than 0"):
+        shell(["--timeout", "inf"])
+
     with pytest.raises(SpeedtestCLIError, match="single character"):
         shell(["--csv-delimiter", "::"])
 
@@ -126,9 +132,14 @@ def test_cli_list_json_csv_simple_bytes_and_share(
         simple_out = capsys.readouterr().out
         assert "Mbyte/s" in simple_out
 
-        # Default interactive mode with progress dots, --server, and --share
-        main(["--server", "1", "--share"])
+        # Default interactive mode with --verbose, progress dots, --server, and --share
+        main(["--server", "1", "--verbose", "--share"])
         default_out = capsys.readouterr().out
+        assert "Protocol: tcp" in default_out
+        assert "Jitter:" in default_out
+        assert "Packet loss:" in default_out
+        assert "Loaded latency (download):" in default_out
+        assert "Loaded latency (upload):" in default_out
         assert "Share results:" in default_out
 
 

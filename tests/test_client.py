@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import importlib.metadata
 import json
+import socket
 import threading
 from typing import TYPE_CHECKING
 
@@ -12,7 +13,12 @@ import pytest
 
 import speedtest
 from speedtest.exceptions import ShareResultsConnectFailure
-from speedtest.models import FakeShutdownEvent, SpeedtestResults, distance
+from speedtest.models import (
+    FakeShutdownEvent,
+    SpeedtestResults,
+    address_family_for_source,
+    distance,
+)
 from tests.conftest import SAMPLE_CONFIG_XML
 
 if TYPE_CHECKING:
@@ -33,6 +39,12 @@ def test_distance_and_fake_shutdown_event() -> None:
     assert evt.isSet() is False
     assert speedtest.build_user_agent("3.1.0").startswith("speedtest-ng/3.1.0")
     speedtest.do_nothing(1, a=2)
+    assert address_family_for_source(None) == socket.AF_UNSPEC
+    assert address_family_for_source("") == socket.AF_UNSPEC
+    assert address_family_for_source("192.0.2.10") == socket.AF_INET
+    assert address_family_for_source("2001:db8::1") == socket.AF_INET6
+    assert address_family_for_source("[2001:db8::1]") == socket.AF_INET6
+    assert address_family_for_source("not-an-ip") == socket.AF_UNSPEC
 
 
 def test_speedtest_results_formats_and_share_guard() -> None:

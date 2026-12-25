@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import errno
 import logging
+import math
 import signal
 import sys
 import threading
@@ -184,6 +185,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Retained for CLI compatibility; uploads use shared zero-copy buffers.",
     )
     parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        default=False,
+        help=(
+            "Display extended metrics (protocol, jitter, packet loss, loaded latency)."
+        ),
+    )
+    parser.add_argument(
         "--version",
         action="store_true",
         help="Show the version number and exit.",
@@ -242,7 +252,7 @@ def _run_shell(
     if not args.download and not args.upload:
         raise SpeedtestCLIError("Cannot supply both --no-download and --no-upload")
 
-    if args.timeout <= 0:
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
         raise SpeedtestCLIError("--timeout must be greater than 0")
 
     if len(args.csv_delimiter) != 1:
@@ -338,6 +348,16 @@ def _run_shell(
             f"[{float(srv.get('d', 0.0)):0.2f} km]: {srv.get('latency', 0.0)} ms",
             quiet=quiet,
         )
+        if args.verbose and not quiet:
+            details: list[str] = []
+            if results.protocol is not None:
+                details.append(f"Protocol: {results.protocol}")
+            if results.jitter is not None:
+                details.append(f"Jitter: {results.jitter:0.2f} ms")
+            if results.packet_loss is not None:
+                details.append(f"Packet loss: {results.packet_loss:0.1f}%")
+            if details:
+                _printer(" | ".join(details))
 
         unit_name, unit_divisor = args.units
         threads = 1 if args.single else None
@@ -351,6 +371,10 @@ def _run_shell(
             client.download(callback=callback, threads=threads)
             dl_mbps = (results.download / 1_000_000.0) / unit_divisor
             _printer(f"Download: {dl_mbps:0.2f} M{unit_name}/s", quiet=quiet)
+            if args.verbose and not quiet and results.loaded_ping_download is not None:
+                _printer(
+                    f"Loaded latency (download): {results.loaded_ping_download:0.2f} ms"
+                )
         else:
             _printer("Skipping download test", quiet=quiet)
 
@@ -367,6 +391,10 @@ def _run_shell(
             )
             ul_mbps = (results.upload / 1_000_000.0) / unit_divisor
             _printer(f"Upload: {ul_mbps:0.2f} M{unit_name}/s", quiet=quiet)
+            if args.verbose and not quiet and results.loaded_ping_upload is not None:
+                _printer(
+                    f"Loaded latency (upload): {results.loaded_ping_upload:0.2f} ms"
+                )
         else:
             _printer("Skipping upload test", quiet=quiet)
 

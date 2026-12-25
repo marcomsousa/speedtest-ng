@@ -18,6 +18,7 @@ from ..metrics import (
     desired_stream_count,
     estimate_bandwidth_bps,
 )
+from ..models import address_family_for_source
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -89,11 +90,13 @@ class OoklaTCPConnection:
     async def connect(self) -> None:
         """Open a TCP connection to the target OoklaServer."""
         local_addr = (self.source_address, 0) if self.source_address else None
+        family = address_family_for_source(self.source_address)
         async with asyncio.timeout(self.timeout):
             reader, writer = await asyncio.open_connection(
                 self.host,
                 self.port,
                 limit=CHUNK_SIZE,
+                family=family,
                 local_addr=local_addr,
             )
         sock = writer.get_extra_info("socket")

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import csv
+import ipaddress
 import json
 import math
 import platform
+import socket
 from datetime import UTC, datetime
 from io import StringIO
 from typing import TYPE_CHECKING, Any, Literal, TypedDict
@@ -15,7 +17,7 @@ from .exceptions import ShareResultsConnectFailure
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-__version__ = "3.1.1"
+__version__ = "3.2.0"
 
 ProtocolName = Literal["auto", "tcp", "http"]
 ActiveProtocol = Literal["tcp", "http"]
@@ -102,6 +104,17 @@ def build_user_agent(version: str = __version__) -> str:
 
 def do_nothing(*args: Any, **kwargs: Any) -> None:
     """No-op progress callback."""
+
+
+def address_family_for_source(source_address: str | None) -> socket.AddressFamily:
+    """Return ``AF_INET``/``AF_INET6`` for IP literals, else ``AF_UNSPEC``."""
+    if not source_address:
+        return socket.AF_UNSPEC
+    try:
+        addr = ipaddress.ip_address(source_address.strip("[]"))
+    except ValueError:
+        return socket.AF_UNSPEC
+    return socket.AF_INET6 if addr.version == 6 else socket.AF_INET
 
 
 class SpeedtestResults:

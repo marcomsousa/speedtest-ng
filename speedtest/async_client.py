@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from typing import TYPE_CHECKING, Any, Literal, Self
 
 from .exceptions import (
@@ -58,11 +59,15 @@ class AsyncSpeedtest:
                 f"Unsupported protocol {protocol!r}; expected 'auto', 'tcp', or 'http'"
             )
 
+        parsed_timeout = float(timeout)
+        if not math.isfinite(parsed_timeout) or parsed_timeout <= 0.0:
+            raise ValueError("timeout must be a finite positive number")
+
         self._config_overrides: dict[str, Any] | None = (
             dict(config) if config is not None else None
         )
         self._source_address = source_address
-        self._timeout = float(timeout)
+        self._timeout = parsed_timeout
         self._secure = bool(secure)
         self._session: aiohttp.ClientSession | None = session
         self._external_session = session is not None

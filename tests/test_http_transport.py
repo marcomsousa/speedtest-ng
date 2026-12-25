@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import re
+import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import Mock, patch
@@ -30,6 +31,7 @@ from speedtest.models import SpeedtestResults
 from speedtest.transport import http as http_mod
 from speedtest.transport.http import (
     _FastTCPConnector,
+    _http_loaded_ping_loop,
     _normalize_server,
     _upload_body_generator,
     create_session,
@@ -653,3 +655,132 @@ async def test_fast_tcp_connector_release_aborts_ssl_and_cancels_drain_waiter() 
             plain_transport.abort.assert_not_called()
     finally:
         await connector.close()
+
+
+async def test_http_upload_rollback_on_drop_timeout_and_dynamic_scaling(
+    mock_http_server: MockSpeedtestHTTPServer,
+) -> None:
+    """Roll back upload bytes on dropped/timed-out requests and scale streams."""
+    server = {
+        "url": f"{mock_http_server.base_url}/speedtest/upload.php",
+        "https_functional": 0,
+    }
+    config: dict[str, Any] = {
+        "sizes": {"download": [350], "upload": [32768]},
+        "threads": {"download": 2, "upload": 2},
+    }
+
+    # 1. Dropped upload connection rolls back req_sent -> SpeedtestTransferError
+    mock_http_server.add("POST", "/speedtest/upload.php", drop=True, repeat=True)
+    async with create_session() as session:
+        with pytest.raises(SpeedtestTransferError, match="All HTTP upload"):
+            await run_http_transfer(
+                session,
+                server,
+                direction="upload",
+                config=config,
+                duration=0.2,
+                threads=1,
+                measure_loaded_ping=False,
+            )
+
+    # 2. Mid-test upload TimeoutError (before deadline) rolls back req_sent
+    async def _slow_upload(*_args: Any) -> web.StreamResponse:
+        await asyncio.sleep(0.3)
+        return web.Response(status=200, text="size=32768")
+
+    mock_http_server.clear()
+    mock_http_server.add(
+        "POST", "/speedtest/upload.php", callback=_slow_upload, repeat=True
+    )
+    async with create_session() as session:
+        with pytest.raises(SpeedtestTransferError, match="All HTTP upload"):
+            await run_http_transfer(
+                session,
+                server,
+                direction="upload",
+                config=config,
+                duration=0.4,
+                request_timeout=0.05,
+                threads=1,
+                measure_loaded_ping=False,
+            )
+
+    # 3. Dynamic HTTP stream scaling (threads=None) fires single final end event
+    mock_http_server.clear()
+    mock_http_server.add(
+        "GET",
+        re.compile(r"^/speedtest/random\d+x\d+\.jpg$"),
+        body=b"Y" * 131_072,
+        repeat=True,
+    )
+    events: list[tuple[int, int, bool, bool]] = []
+
+    def _cb(idx: int, total: int, start: bool = False, end: bool = False) -> None:
+        events.append((idx, total, start, end))
+
+    async with create_session() as session:
+        dl = await run_http_transfer(
+            session,
+            server,
+            direction="download",
+            config=config,
+            duration=0.25,
+            threads=None,
+            callback=_cb,
+            measure_loaded_ping=False,
+        )
+        assert dl.total_bytes > 0
+        assert dl.bps > 0.0
+        assert len([ev for ev in events if ev[3] and ev[0] + 1 == ev[1]]) == 1
+
+
+async def test_http_loaded_ping_loop_error_non_200_and_cancel(
+    mock_http_server: MockSpeedtestHTTPServer,
+) -> None:
+    """Cover error, non-200, and CancelledError exits in _http_loaded_ping_loop."""
+    base_url = f"{mock_http_server.base_url}/speedtest"
+
+    mock_http_server.add("GET", "/speedtest/latency.txt", drop=True)
+    mock_http_server.add("GET", "/speedtest/latency.txt", status=503)
+    mock_http_server.add(
+        "GET", "/speedtest/latency.txt", body="test=test\n", repeat=True
+    )
+
+    async with create_session() as session:
+        assert (
+            await _http_loaded_ping_loop(
+                session,
+                base_url,
+                request_timeout=1.0,
+                deadline=time.monotonic() + 1.0,
+                is_cancelled=lambda: False,
+            )
+            is None
+        )
+        assert (
+            await _http_loaded_ping_loop(
+                session,
+                base_url,
+                request_timeout=1.0,
+                deadline=time.monotonic() + 1.0,
+                is_cancelled=lambda: False,
+            )
+            is None
+        )
+
+        # Cancel mid-sleep after capturing at least one valid sample
+        task = asyncio.create_task(
+            _http_loaded_ping_loop(
+                session,
+                base_url,
+                request_timeout=1.0,
+                deadline=time.monotonic() + 5.0,
+                is_cancelled=lambda: False,
+            )
+        )
+        await asyncio.sleep(0.05)
+        task.cancel()
+        loaded_ms = await task
+        assert loaded_ms is not None
+        assert loaded_ms >= 0.0

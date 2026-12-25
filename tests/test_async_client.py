@@ -94,9 +94,13 @@ def test_metrics_helpers() -> None:
 
 
 async def test_async_client_invalid_protocol_and_closed_external_session() -> None:
-    """Reject unknown protocols and refuse to silently replace a closed session."""
+    """Reject unknown protocols, invalid timeouts, and closed external sessions."""
     with pytest.raises(ValueError, match="Unsupported protocol"):
         AsyncSpeedtest(protocol="udp")  # type: ignore[arg-type]
+
+    for bad_timeout in (0.0, -5.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="finite positive"):
+            AsyncSpeedtest(timeout=bad_timeout)
 
     session = aiohttp.ClientSession()
     await session.close()
