@@ -5,6 +5,26 @@ All notable changes to `speedtest-ng` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.0] - 2026-12-25
+
+### Added
+
+- Dynamic multi-stream scaling (`desired_stream_count`) for HTTP fallback transfers (`run_http_transfer`), matching raw TCP scaling on Gigabit+ links when port `8080` is blocked.
+- CLI `-v` / `--verbose` flag displaying active transport protocol (`tcp`/`http`), idle jitter, packet loss, and download/upload loaded latency (bufferbloat) without changing default/script output formats.
+- `address_family_for_source()` helper matching socket address family (`AF_INET`/`AF_INET6`) to IPv4/IPv6 `--source` literals on dual-stack hosts across both TCP and HTTP transports.
+- Security policy (`SECURITY.md`), SHA-pinned GitHub CodeQL workflow (`.github/workflows/codeql.yml`), and FOSSA license scan badge in `README.md`.
+
+### Fixed
+
+- **HTTP upload rollback on network/timeout errors:** `run_http_transfer()` now rolls back tentatively counted upload bytes (`req_sent`) when an upload request fails with `aiohttp.ClientError`, `OSError`, or a mid-test `TimeoutError` before the deadline.
+- **Finite positive `timeout` validation:** `AsyncSpeedtest.__init__()` and CLI `--timeout` now reject non-finite (`NaN`/`inf`) and non-positive (`<= 0`) values upfront.
+- Raised `_FastTCPConnector` `limit_per_host` from `16` to `20` so concurrent loaded-latency probes never queue behind 16 scaled HTTP transfer workers.
+
+### Changed
+
+- Expanded unit test coverage for HTTP upload rollback, dynamic HTTP scaling, `_http_loaded_ping_loop` error/cancel paths, dual-stack `--source` family detection, and CLI `--verbose` / timeout validation.
+- Refreshed locked development dependencies in `uv.lock`.
+
 ## [3.1.1] - 2026-12-19
 
 ### Fixed

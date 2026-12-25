@@ -49,7 +49,7 @@ Key CLI options:
 - `--bytes` — Report human-readable output in MB/s instead of Mbit/s.
 - `--no-download`, `--no-upload`, `--single` — Run partial or single-stream tests.
 - `--server ID`, `--exclude ID`, `--list`, `--mini URL` — Server discovery and selection.
-- `--secure` (default) / `--no-secure`, `--source IP`, `--timeout SEC`, `--share`, `--version`.
+- `--secure` (default) / `--no-secure`, `--source IP`, `--timeout SEC`, `--share`, `-v` / `--verbose`, `--version`.
 
 ## Python API
 
@@ -108,4 +108,5 @@ uv run pytest -m real_api_call --no-cov
 
 
 ## License
+
 [![FOSSA Status](https://app.fossa.com/api/projects/git%2Bgithub.com%2Fmarcomsousa%2Fspeedtest-ng.svg?type=large)](https://app.fossa.com/projects/git%2Bgithub.com%2Fmarcomsousa%2Fspeedtest-ng?ref=badge_large)

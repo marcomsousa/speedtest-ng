@@ -18,6 +18,7 @@ speedtest-ng/
 ├── CONTRIBUTING.md                  # Contribution guidelines
 ├── LICENSE                          # Apache License 2.0
 ├── README.md                        # Documentation & usage examples
+├── SECURITY.md                      # Security disclosure policy
 ├── pyproject.toml                   # uv + hatchling + ruff + mypy + pytest config
 ├── uv.lock                          # Locked dependencies
 ├── speedtest/
@@ -47,6 +48,7 @@ speedtest-ng/
     ├── dependabot.yml               # Weekly uv & GitHub Actions dependency PRs
     └── workflows/
         ├── ci.yml                   # Lint, format, mypy, pytest matrix, build
+        ├── codeql.yml               # Python CodeQL static security analysis
         ├── dependabot-auto-merge.yml # Auto-merge Dependabot PRs after CI passes
         ├── live_api.yml             # Scheduled & manual live API verification
         └── publish.yml              # PyPI OIDC trusted publish
@@ -69,7 +71,7 @@ Verified against live `homeassistant/components/speedtestdotnet` (`__init__.py`,
    - `api.results.dict()` -> returns `ResultDict` (`TypedDict`) containing `"download"` (bps), `"upload"` (bps), `"ping"` (ms), `"server"` (dict with `"id"`, `"name"`, `"country"`, `"cc"`, `"sponsor"`, `"latency"`), `"timestamp"` (ISO-8601 UTC string), `"bytes_sent"`, `"bytes_received"`, `"share"`, and `"client"` (plus additive metrics).
 3. **Exception Hierarchy:** All runtime errors inherit from `speedtest.SpeedtestException`.
 4. **Units:** `download` and `upload` are always **bits per second**; `ping`, `jitter`, and loaded latency are **milliseconds**.
-5. **CLI Compatibility:** Preserves `--simple`, `--json`, `--csv`, `--csv-delimiter`, `--csv-header`, `--bytes`, `--server`, `--exclude`, `--list`, `--mini`, `--no-download`, `--no-upload`, `--single`, `--secure`, `--no-secure`, `--source`, `--timeout`, `--version`, `--no-pre-allocate`, and `--protocol {auto,tcp,http}`.
+5. **CLI Compatibility:** Preserves `--simple`, `--json`, `--csv`, `--csv-delimiter`, `--csv-header`, `--bytes`, `--server`, `--exclude`, `--list`, `--mini`, `--no-download`, `--no-upload`, `--single`, `--secure`, `--no-secure`, `--source`, `--timeout`, `--version`, `--no-pre-allocate`, `--protocol {auto,tcp,http}`, and `-v`/`--verbose`.
 6. **Platinum Quality Scale Target in HA Core:** `quality_scale.yaml` lists `async-dependency`, `inject-websession`, and `strict-typing` as remaining Platinum blockers — addressed by `AsyncSpeedtest(session=...)` and `py.typed`.
 
 ---
@@ -96,4 +98,4 @@ Verified against live `homeassistant/components/speedtestdotnet` (`__init__.py`,
 - **Upstream Home Assistant Core PR Strategy (2-PR Rule):**
   - **PR 1:** Minimal dependency swap only (`speedtest-cli==2.1.3` -> `speedtest-ng==X.Y.Z` in `manifest.json` and `requirements_all.txt`) leveraging drop-in compatibility.
   - **PR 2:** Follow-up PR after PR 1 merges to adopt `AsyncSpeedtest`, injectable `aiohttp.ClientSession`, `"loggers": ["speedtest"]`, jitter/bufferbloat sensors, and companion HA cleanup (`coordinator.servers` clearing, `DEFAULT_SERVER` constant in `config_flow.py`, upload assertion in `test_sensor.py`).
-- **Legacy Upstream Branches Note:** The mirror preserves 21 historical upstream branches (`24test`, `devel`, `modularize`, `socket`, etc.) for reference; confirm before pruning non-bot branches from `origin`.
+- **Legacy Upstream History Note:** Full upstream Git commit history and release tags (`v0.3.4`–`v2.1.3`) are preserved; obsolete upstream experimental branches were pruned from `origin`, leaving `master` protected by a repository ruleset.
