@@ -5,6 +5,7 @@
 [![Python versions](https://img.shields.io/pypi/pyversions/speedtest-ng.svg)](https://pypi.org/project/speedtest-ng/)
 [![Downloads](https://static.pepy.tech/badge/speedtest-ng)](https://pepy.tech/projects/speedtest-ng)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-green.svg)](https://github.com/marcomsousa/speedtest-ng/blob/master/LICENSE)
+[![FOSSA Status](https://app.fossa.com/api/projects/git%2Bgithub.com%2Fmarcomsousa%2Fspeedtest-ng.svg?type=shield)](https://app.fossa.com/projects/git%2Bgithub.com%2Fmarcomsousa%2Fspeedtest-ng?ref=badge_shield)
 
 Modern, actively maintained **Python 3.11+** `asyncio` and raw-TCP (`OoklaServer`) successor to `sivel/speedtest-cli`, providing both a CLI (`speedtest` / `speedtest-cli`) and a drop-in library API (`import speedtest`) engineered for Gigabit+ fiber accuracy and Home Assistant's `speedtestdotnet` integration.
 
@@ -104,3 +105,7 @@ Opt-in live Speedtest.net tests:
 ```bash
 uv run pytest -m real_api_call --no-cov
 ```
+
+
+## License
+[![FOSSA Status](https://app.fossa.com/api/projects/git%2Bgithub.com%2Fmarcomsousa%2Fspeedtest-ng.svg?type=large)](https://app.fossa.com/projects/git%2Bgithub.com%2Fmarcomsousa%2Fspeedtest-ng?ref=badge_large)
