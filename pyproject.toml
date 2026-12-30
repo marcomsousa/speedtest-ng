@@ -31,14 +31,15 @@ classifiers = [
 dependencies = ["aiohttp>=3.10.0"]
 
 [project.scripts]
-speedtest = "speedtest.cli:main"
-speedtest-cli = "speedtest.cli:main"
+speedtest = "speedtest_ng.cli:main"
+speedtest-cli = "speedtest_ng.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/marcomsousa/speedtest-ng"
 Repository = "https://github.com/marcomsousa/speedtest-ng"
 Issues = "https://github.com/marcomsousa/speedtest-ng/issues"
 Changelog = "https://github.com/marcomsousa/speedtest-ng/blob/master/CHANGELOG.md"
+"Home Assistant Integration" = "https://github.com/marcomsousa/speedtest-ng-marketplace"
 
 [dependency-groups]
 dev = [
@@ -50,10 +51,10 @@ dev = [
 ]
 
 [tool.hatch.version]
-path = "speedtest/models.py"
+path = "speedtest_ng/models.py"
 
 [tool.hatch.build.targets.wheel]
-packages = ["speedtest"]
+packages = ["speedtest_ng", "speedtest"]
 
 [tool.hatch.build.targets.sdist]
 exclude = [
@@ -67,7 +68,7 @@ exclude = [
 [tool.ruff]
 line-length = 88
 target-version = "py311"
-src = ["speedtest", "tests"]
+src = ["speedtest_ng", "speedtest", "tests"]
 
 [tool.ruff.lint]
 select = [
@@ -94,7 +95,7 @@ select = [
 "tests/**" = ["S101", "S105", "S106"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["speedtest"]
+known-first-party = ["speedtest_ng", "speedtest"]
 
 [tool.mypy]
 python_version = "3.11"
@@ -107,7 +108,7 @@ enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
-addopts = "-m 'not real_api_call' --cov=speedtest --cov-branch --cov-report=term-missing"
+addopts = "-m 'not real_api_call' --cov=speedtest_ng --cov=speedtest --cov-branch --cov-report=term-missing"
 filterwarnings = ["error"]
 markers = [
   "real_api_call: live network tests against speedtest.net (opt-in)",
@@ -115,7 +116,7 @@ markers = [
 
 [tool.coverage.run]
 branch = true
-source = ["speedtest"]
+source = ["speedtest_ng", "speedtest"]
 
 [tool.coverage.report]
 fail_under = 95

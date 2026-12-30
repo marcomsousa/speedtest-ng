@@ -11,9 +11,9 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-import speedtest
-from speedtest.exceptions import ShareResultsConnectFailure
-from speedtest.models import (
+import speedtest_ng as speedtest
+from speedtest_ng.exceptions import ShareResultsConnectFailure
+from speedtest_ng.models import (
     FakeShutdownEvent,
     SpeedtestResults,
     address_family_for_source,

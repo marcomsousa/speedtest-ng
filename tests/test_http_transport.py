@@ -14,7 +14,7 @@ import aiohttp
 import pytest
 from aiohttp import web
 
-from speedtest.exceptions import (
+from speedtest_ng.exceptions import (
     ConfigRetrievalError,
     InvalidServerIDType,
     InvalidSpeedtestMiniServer,
@@ -27,9 +27,9 @@ from speedtest.exceptions import (
     SpeedtestTransferError,
     SpeedtestUploadTimeout,
 )
-from speedtest.models import SpeedtestResults
-from speedtest.transport import http as http_mod
-from speedtest.transport.http import (
+from speedtest_ng.models import SpeedtestResults
+from speedtest_ng.transport import http as http_mod
+from speedtest_ng.transport.http import (
     _FastTCPConnector,
     _http_loaded_ping_loop,
     _normalize_server,

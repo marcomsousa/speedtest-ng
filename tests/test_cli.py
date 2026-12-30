@@ -1,4 +1,4 @@
-"""Unit tests for the CLI (speedtest.cli)."""
+"""Unit tests for the CLI (speedtest_ng.cli)."""
 
 from __future__ import annotations
 
@@ -13,9 +13,15 @@ from unittest.mock import patch
 
 import pytest
 
-import speedtest
-from speedtest.cli import _format_server_ids, _handle_sigint, _print_dots, main, shell
-from speedtest.exceptions import (
+import speedtest_ng as speedtest
+from speedtest_ng.cli import (
+    _format_server_ids,
+    _handle_sigint,
+    _print_dots,
+    main,
+    shell,
+)
+from speedtest_ng.exceptions import (
     InvalidServerIDType,
     ServersRetrievalError,
     SpeedtestCLIError,
@@ -110,7 +116,7 @@ def test_cli_list_json_csv_simple_bytes_and_share(
 
     # Patch config testlength to keep CLI tests sub-second
     with patch(
-        "speedtest.async_client.fetch_config",
+        "speedtest_ng.async_client.fetch_config",
         side_effect=_fast_config,
     ):
         # --json --single --protocol tcp
@@ -210,7 +216,7 @@ def test_cli_edge_cases_signals_mini_and_main_module(
     assert sig_evt.is_set()
 
     with (
-        patch("speedtest.cli.shell", side_effect=KeyboardInterrupt),
+        patch("speedtest_ng.cli.shell", side_effect=KeyboardInterrupt),
         pytest.raises(SystemExit) as exc_info,
     ):
         main([])
@@ -221,9 +227,12 @@ def test_cli_edge_cases_signals_mini_and_main_module(
         main(["--unknown-flag"])
     assert exc_unknown.value.code == 2
 
-    with patch("speedtest.cli.main") as mocked_main:
-        runpy.run_module("speedtest", run_name="__main__")
+    with patch("speedtest_ng.cli.main") as mocked_main:
+        runpy.run_module("speedtest_ng", run_name="__main__")
         assert mocked_main.called
+    with patch("speedtest_ng.cli.main") as mocked_shim_main:
+        runpy.run_module("speedtest", run_name="__main__")
+        assert mocked_shim_main.called
 
     servers = _cli_servers(mock_ookla_server.port)
     mock_http_server.add(
@@ -242,14 +251,14 @@ def test_cli_edge_cases_signals_mini_and_main_module(
         if epipe_calls == 2:
             raise OSError(errno.EPIPE, "broken pipe")
 
-    with patch("speedtest.cli._printer", side_effect=_epipe_printer):
+    with patch("speedtest_ng.cli._printer", side_effect=_epipe_printer):
         main(["--list"])
     assert epipe_calls == 2
 
     # --list re-raising non-EPIPE OSError
     with (
         patch(
-            "speedtest.cli._printer",
+            "speedtest_ng.cli._printer",
             side_effect=[None, OSError(errno.EIO, "io err")],
         ),
         pytest.raises(OSError, match="io err"),
@@ -259,7 +268,7 @@ def test_cli_edge_cases_signals_mini_and_main_module(
     # InvalidServerIDType in shell()
     with (
         patch(
-            "speedtest.client.Speedtest.get_servers",
+            "speedtest_ng.client.Speedtest.get_servers",
             side_effect=InvalidServerIDType("bad"),
         ),
         pytest.raises(SpeedtestCLIError, match="invalid server type"),
@@ -269,7 +278,7 @@ def test_cli_edge_cases_signals_mini_and_main_module(
     # ServersRetrievalError during normal run (non --list)
     with (
         patch(
-            "speedtest.client.Speedtest.get_servers",
+            "speedtest_ng.client.Speedtest.get_servers",
             side_effect=ServersRetrievalError("list down"),
         ),
         pytest.raises(SpeedtestCLIError, match="list down"),
@@ -278,9 +287,9 @@ def test_cli_edge_cases_signals_mini_and_main_module(
 
     # --mini branch
     with (
-        patch("speedtest.async_client.fetch_config", side_effect=_fast_config),
+        patch("speedtest_ng.async_client.fetch_config", side_effect=_fast_config),
         patch(
-            "speedtest.client.Speedtest.set_mini_server",
+            "speedtest_ng.client.Speedtest.set_mini_server",
             return_value=copy.deepcopy(servers[:1]),
         ),
     ):

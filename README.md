@@ -7,7 +7,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-green.svg)](https://github.com/marcomsousa/speedtest-ng/blob/master/LICENSE)
 [![FOSSA Status](https://app.fossa.com/api/projects/git%2Bgithub.com%2Fmarcomsousa%2Fspeedtest-ng.svg?type=shield)](https://app.fossa.com/projects/git%2Bgithub.com%2Fmarcomsousa%2Fspeedtest-ng?ref=badge_shield)
 
-Modern, actively maintained **Python 3.11+** `asyncio` and raw-TCP (`OoklaServer`) successor to `sivel/speedtest-cli`, providing both a CLI (`speedtest` / `speedtest-cli`) and a drop-in library API (`import speedtest`) engineered for Gigabit+ fiber accuracy and Home Assistant's `speedtestdotnet` integration.
+Modern, actively maintained **Python 3.11+** `asyncio` and raw-TCP (`OoklaServer`) successor to `sivel/speedtest-cli`, providing a CLI (`speedtest` / `speedtest-cli`), a non-colliding canonical library package (`import speedtest_ng`), and a drop-in compatibility shim (`import speedtest`) engineered for Gigabit+ fiber accuracy and Home Assistant's `speedtestdotnet` integration (plus the companion [`speedtest-ng-marketplace`](https://github.com/marcomsousa/speedtest-ng-marketplace) custom integration).
 
 > **Attribution:** `speedtest-ng` is an independent continuation of Matt Martz's archived [`sivel/speedtest-cli`](https://github.com/sivel/speedtest-cli) project (`Copyright 2012 Matt Martz`), preserving the **Apache License 2.0** and full Git history.
 
@@ -55,10 +55,12 @@ Key CLI options:
 
 ### Async API (Recommended)
 
+Use the non-colliding `speedtest_ng` namespace for new applications and Home Assistant Marketplace / HACS integrations (safe alongside legacy `speedtest-cli` on `site-packages/speedtest/`):
+
 ```python
 import asyncio
 import aiohttp
-from speedtest import AsyncSpeedtest
+from speedtest_ng import AsyncSpeedtest
 
 
 async def main() -> None:
@@ -96,7 +98,7 @@ print(results["ping"], results["download"] / 1e6, results["upload"] / 1e6)
 uv sync --all-groups
 uv run ruff check --no-fix .
 uv run ruff format --check .
-uv run mypy speedtest tests
+uv run mypy speedtest_ng speedtest tests
 uv run pytest
 ```
 

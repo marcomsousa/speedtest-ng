@@ -5,6 +5,17 @@ All notable changes to `speedtest-ng` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.3.0] - 2026-12-30
+
+### Added
+
+- Non-colliding canonical `speedtest_ng` Python package alongside the thin 100% drop-in `speedtest` compatibility shim, mirroring `rpi-bad-power-ng`. Custom integrations such as [`speedtest-ng-marketplace`](https://github.com/marcomsousa/speedtest-ng-marketplace) can import `speedtest_ng` without breaking if legacy `speedtest-cli` overwrites `site-packages/speedtest/`.
+- Added `python -m speedtest_ng` entrypoint alongside `python -m speedtest`, plus `"Home Assistant Integration"` project URL metadata.
+
+### Changed
+
+- Updated Hatch dynamic versioning (`speedtest_ng/models.py`), wheel packaging (`packages = ["speedtest_ng", "speedtest"]`), console script entrypoints (`speedtest_ng.cli:main`), CI isolated wheel smoke tests, release tag verification, and tests (`test_ha_compat.py`) to verify dual-namespace identity and independence.
+
 ## [3.2.0] - 2026-12-25
 
 ### Added

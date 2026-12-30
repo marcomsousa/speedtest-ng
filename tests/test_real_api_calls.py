@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from speedtest import AsyncSpeedtest, Speedtest
+from speedtest import Speedtest
+from speedtest_ng import AsyncSpeedtest
 
 
 @pytest.mark.real_api_call

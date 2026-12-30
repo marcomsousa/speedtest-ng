@@ -5,7 +5,7 @@
 - **Repository:** `marcomsousa/speedtest-ng` (100% independent public mirror, `isFork: false`)
 - **Upstream Origin:** `sivel/speedtest-cli` (Matt Martz) — **officially archived (read-only) on April 30, 2026**; last pushed July 20, 2024; `master` at `2.1.4b1`, last PyPI release `2.1.3`.
 - **License & Attribution:** **Apache License 2.0** (`LICENSE`). Preserve original copyright attribution (`Copyright 2012 Matt Martz`) and full Git history.
-- **Primary Target:** Modern, drop-in, actively maintained Python 3.11+ successor to `speedtest-cli` on PyPI (`speedtest-ng`, exposing `import speedtest`) — engineered to modernize Home Assistant Core's built-in `speedtestdotnet` integration (`requirements = ["speedtest-cli==2.1.3"]`) and dramatically improve throughput accuracy on Gigabit+ fiber connections.
+- **Primary Target:** Modern, drop-in, actively maintained Python 3.11+ successor to `speedtest-cli` on PyPI (`speedtest-ng`, exposing canonical `import speedtest_ng` and drop-in compatibility shim `import speedtest`) — engineered to modernize Home Assistant Core's built-in `speedtestdotnet` integration (`requirements = ["speedtest-cli==2.1.3"]`), power the companion [`speedtest-ng-marketplace`](https://github.com/marcomsousa/speedtest-ng-marketplace) custom integration without namespace collisions, and dramatically improve throughput accuracy on Gigabit+ fiber connections.
 
 ---
 
@@ -21,9 +21,9 @@ speedtest-ng/
 ├── SECURITY.md                      # Security disclosure policy
 ├── pyproject.toml                   # uv + hatchling + ruff + mypy + pytest config
 ├── uv.lock                          # Locked dependencies
-├── speedtest/
-│   ├── __init__.py                  # Public exports (drop-in compatible with 2.1.3)
-│   ├── __main__.py                  # `python -m speedtest` entrypoint
+├── speedtest_ng/                    # Canonical non-colliding package
+│   ├── __init__.py                  # Public exports
+│   ├── __main__.py                  # `python -m speedtest_ng` entrypoint
 │   ├── py.typed                     # PEP 561 marker
 │   ├── exceptions.py                # SpeedtestException hierarchy
 │   ├── models.py                    # Single-source __version__, SpeedtestResults, ResultDict, ServerDict
@@ -35,6 +35,11 @@ speedtest-ng/
 │       ├── __init__.py
 │       ├── tcp.py                   # Clean-room OoklaServer port 8080 TCP protocol
 │       └── http.py                  # Async aiohttp HTTP/HTTPS fallback & discovery
+├── speedtest/                       # Thin drop-in shim re-exporting speedtest_ng
+│   ├── __init__.py
+│   ├── __main__.py                  # `python -m speedtest` entrypoint
+│   ├── py.typed                     # PEP 561 marker
+│   └── ...                          # Module-level compatibility re-exports
 ├── tests/
 │   ├── conftest.py                  # Fixtures & loopback MockOoklaServer + aiohttp.web HTTP server
 │   ├── test_ha_compat.py            # Live HA Core speedtestdotnet contract tests
@@ -84,7 +89,7 @@ Verified against live `homeassistant/components/speedtestdotnet` (`__init__.py`,
   uv sync --locked --all-groups
   uv run ruff check --no-fix .
   uv run ruff format --check .
-  uv run mypy speedtest tests
+  uv run mypy speedtest_ng speedtest tests
   uv run pytest
   uv build
   ```

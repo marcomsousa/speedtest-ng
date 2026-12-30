@@ -1,18 +1,22 @@
-"""Modern async & raw-TCP speedtest.net library and CLI (speedtest-ng)."""
+"""Backwards-compatible drop-in shim re-exporting :mod:`speedtest_ng`."""
 
 from __future__ import annotations
 
-from .async_client import AsyncSpeedtest
-from .cli import main, shell
-from .client import Speedtest
-from .exceptions import (
+from speedtest_ng import (
+    ActiveProtocol,
+    AsyncSpeedtest,
     ConfigRetrievalError,
+    FakeShutdownEvent,
     InvalidServerIDType,
     InvalidSpeedtestMiniServer,
     NoMatchedServers,
+    ProtocolName,
+    ResultDict,
+    ServerDict,
     ServersRetrievalError,
     ShareResultsConnectFailure,
     ShareResultsSubmitFailure,
+    Speedtest,
     SpeedtestBestServerFailure,
     SpeedtestCLIError,
     SpeedtestConfigError,
@@ -20,21 +24,16 @@ from .exceptions import (
     SpeedtestHTTPError,
     SpeedtestMiniConnectFailure,
     SpeedtestMissingBestServer,
+    SpeedtestResults,
     SpeedtestServersError,
     SpeedtestTransferError,
     SpeedtestUploadTimeout,
-)
-from .models import (
-    ActiveProtocol,
-    FakeShutdownEvent,
-    ProtocolName,
-    ResultDict,
-    ServerDict,
-    SpeedtestResults,
     __version__,
     build_user_agent,
     distance,
     do_nothing,
+    main,
+    shell,
 )
 
 __all__ = [

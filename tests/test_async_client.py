@@ -9,9 +9,9 @@ from typing import TYPE_CHECKING
 import aiohttp
 import pytest
 
-from speedtest.async_client import AsyncSpeedtest
-from speedtest.exceptions import SpeedtestBestServerFailure, SpeedtestTransferError
-from speedtest.metrics import (
+from speedtest_ng.async_client import AsyncSpeedtest
+from speedtest_ng.exceptions import SpeedtestBestServerFailure, SpeedtestTransferError
+from speedtest_ng.metrics import (
     TransferProgress,
     compute_jitter,
     compute_latency_stats,

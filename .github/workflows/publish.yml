@@ -33,18 +33,20 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           uv run python -c "
-          import os, speedtest
-          expected = f'v{speedtest.__version__}'
+          import os, speedtest, speedtest_ng
+          expected_ng = f'v{speedtest_ng.__version__}'
+          expected_shim = f'v{speedtest.__version__}'
           actual = os.environ['RELEASE_TAG']
-          assert actual == expected, f'Release tag {actual!r} != {expected!r}'
-          print(f'Verified release tag matches {expected}')
+          assert actual == expected_ng, f'Release tag {actual!r} != {expected_ng!r}'
+          assert actual == expected_shim, f'Release tag {actual!r} != {expected_shim!r}'
+          print(f'Verified release tag matches {expected_ng}')
           "
 
       - name: Lint, typecheck, and run offline tests
         run: |
           uv run ruff check --no-fix .
           uv run ruff format --check .
-          uv run mypy speedtest tests
+          uv run mypy speedtest_ng speedtest tests
           uv run pytest
 
   publish:

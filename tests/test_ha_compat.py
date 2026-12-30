@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import gc
+import importlib.metadata
 import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -12,6 +13,7 @@ from typing import TYPE_CHECKING, Any, cast
 import aiohttp
 
 import speedtest
+import speedtest_ng
 from tests.conftest import SAMPLE_CONFIG_XML
 
 if TYPE_CHECKING:
@@ -215,3 +217,67 @@ def test_no_file_descriptor_leaks(
     gc.collect()
     after = len(list(fd_dir.iterdir()))
     assert after <= before
+
+
+def test_version_matches_package_metadata_and_shim_identity() -> None:
+    """Verify dual-namespace version parity and shim module re-export identity."""
+    pkg_version = importlib.metadata.version("speedtest-ng")
+    assert speedtest_ng.__version__ == pkg_version
+    assert speedtest.__version__ == pkg_version
+    assert speedtest.__all__ == speedtest_ng.__all__
+
+    from speedtest import (
+        async_client,
+        cli,
+        client,
+        exceptions,
+        metrics,
+        models,
+        transport,
+    )
+    from speedtest.transport import http, tcp
+
+    assert speedtest.Speedtest is speedtest_ng.Speedtest
+    assert speedtest.AsyncSpeedtest is speedtest_ng.AsyncSpeedtest
+    assert speedtest.SpeedtestResults is speedtest_ng.SpeedtestResults
+    assert speedtest.SpeedtestException is speedtest_ng.SpeedtestException
+
+    assert async_client.AsyncSpeedtest is speedtest_ng.AsyncSpeedtest
+    assert client.Speedtest is speedtest_ng.Speedtest
+    assert cli.main is speedtest_ng.main
+    assert cli.shell is speedtest_ng.shell
+    assert exceptions.SpeedtestException is speedtest_ng.exceptions.SpeedtestException
+    assert metrics.TransferProgress is speedtest_ng.metrics.TransferProgress
+    assert models.SpeedtestResults is speedtest_ng.models.SpeedtestResults
+    assert transport.OoklaTCPConnection is speedtest_ng.transport.OoklaTCPConnection
+    assert http.create_session is speedtest_ng.transport.http.create_session
+    assert http.fetch_servers is speedtest_ng.transport.http.fetch_servers
+    assert tcp.OoklaTCPConnection is speedtest_ng.transport.tcp.OoklaTCPConnection
+    assert tcp.run_tcp_transfer is speedtest_ng.transport.tcp.run_tcp_transfer
+
+
+async def test_speedtest_ng_namespace_independent_of_shim(
+    mock_ookla_server: MockOoklaServer,
+    mock_http_server: MockSpeedtestHTTPServer,
+) -> None:
+    """Verify canonical speedtest_ng works directly for Marketplace co-install."""
+    servers_payload = _make_ha_servers(mock_ookla_server.port)
+    mock_http_server.add("GET", "/speedtest-config.php", body=SAMPLE_CONFIG_XML)
+    mock_http_server.add(
+        "GET", "/api/js/servers", json_body=copy.deepcopy(servers_payload)
+    )
+
+    async with aiohttp.ClientSession() as session:
+        async with speedtest_ng.AsyncSpeedtest(
+            session=session,
+            config={"length": {"download": 0.1, "upload": 0.1}},
+        ) as ng_client:
+            await ng_client.get_servers()
+            best = await ng_client.get_best_server()
+            assert best["id"] in {"1", "2"}
+            assert await ng_client.download() > 0.0
+            assert await ng_client.upload() > 0.0
+            result = ng_client.results.dict()
+            assert result["protocol"] == "tcp"
+            assert result["jitter"] is not None
+        assert not session.closed

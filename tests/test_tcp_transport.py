@@ -9,8 +9,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from speedtest.exceptions import SpeedtestTransferError
-from speedtest.transport.tcp import (
+from speedtest_ng.exceptions import SpeedtestTransferError
+from speedtest_ng.transport.tcp import (
     OoklaTCPConnection,
     measure_tcp_latency,
     parse_tcp_target,
